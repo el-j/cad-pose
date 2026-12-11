@@ -58,10 +58,13 @@ pub fn solve_pnp(
         });
     }
 
-    // Try both general 3D DLT (when >= 6 non-coplanar points) and planar homography init,
-    // then refine the best candidate(s) with Levenberg-Marquardt.
-    let mut candidates: Vec<Pose6D> = Vec::with_capacity(3);
+    // Try planar homography (coplanar targets), true EPnP (general 3D for N >= 4), and DLT (N >= 6),
+    // then refine each candidate with Levenberg–Marquardt and pick the lowest reprojection RMSE.
+    let mut candidates: Vec<Pose6D> = Vec::with_capacity(4);
 
+    if let Some(p) = init_epnp(points_3d, points_2d, intrinsics) {
+        candidates.push(p);
+    }
     if let Some(p) = init_planar_pnp(points_3d, points_2d, intrinsics) {
         candidates.push(p);
     }
@@ -201,6 +204,136 @@ pub fn solve_planar_quad(
         [-hx, hy, 0.0],
     ];
     solve_pnp(&pts_3d, corners_2d, intrinsics)
+}
+
+/// Pure-Rust Efficient Perspective-n-Point (EPnP, Lepetit et al.) initialization for `N >= 4`
+/// non-coplanar 3D points using 4 PCA control points and Procrustes rigid alignment.
+fn init_epnp(
+    points_3d: &[[f32; 3]],
+    points_2d: &[[f32; 2]],
+    intrinsics: &PinholeIntrinsics,
+) -> Option<Pose6D> {
+    let n = points_3d.len();
+    if n < 4 {
+        return None;
+    }
+
+    // 1. Compute 4 control points in object space: centroid + 3 PCA principal axes.
+    let mut c0 = Vector3::zeros();
+    for p in points_3d {
+        c0 += Vector3::from(*p);
+    }
+    c0 /= n as f32;
+
+    let mut cov = Matrix3::<f32>::zeros();
+    for p in points_3d {
+        let d = Vector3::from(*p) - c0;
+        cov += d * d.transpose();
+    }
+    let svd_cov = cov.svd(true, false);
+    let u = svd_cov.u?;
+    let s = svd_cov.singular_values;
+    // If the smallest singular value is tiny, the points are planar (handled by init_planar_pnp).
+    if s[0] < 1e-8 || s[2] < s[0] * 1e-4 {
+        return None;
+    }
+
+    let nf = n as f32;
+    let cw = [
+        c0,
+        c0 + u.column(0) * (s[0] / nf).sqrt(),
+        c0 + u.column(1) * (s[1] / nf).sqrt(),
+        c0 + u.column(2) * (s[2] / nf).sqrt(),
+    ];
+
+    // 2. Express each 3D point in barycentric coordinates `alpha_i` of the 4 control points.
+    let basis = Matrix3::from_columns(&[cw[1] - cw[0], cw[2] - cw[0], cw[3] - cw[0]]);
+    let basis_inv = basis.try_inverse()?;
+
+    let mut alphas = Vec::with_capacity(n);
+    for p in points_3d {
+        let abc = basis_inv * (Vector3::from(*p) - cw[0]);
+        let a0 = 1.0 - abc[0] - abc[1] - abc[2];
+        alphas.push([a0, abc[0], abc[1], abc[2]]);
+    }
+
+    // 3. Assemble the `max(2N, 12) x 12` linear system `M * x = 0` for the 4 camera-space
+    //    control points `cc[0..4]` (padded to 12 rows so thin SVD returns the full nullspace).
+    let mut m = DMatrix::<f64>::zeros((2 * n).max(12), 12);
+    for i in 0..n {
+        let ray = intrinsics.unproject(points_2d[i]);
+        let u_n = f64::from(ray[0]);
+        let v_n = f64::from(ray[1]);
+        for (j, &alpha) in alphas[i].iter().enumerate() {
+            let a = f64::from(alpha);
+            let col = j * 3;
+            m[(2 * i, col)] = a;
+            m[(2 * i, col + 2)] = -a * u_n;
+            m[(2 * i + 1, col + 1)] = a;
+            m[(2 * i + 1, col + 2)] = -a * v_n;
+        }
+    }
+
+    let svd_m = m.svd(false, true);
+    let vt = svd_m.v_t?;
+    let v0 = vt.row(vt.nrows() - 1);
+
+    // 4. Recover camera-space control points from the 1D nullspace vector, scaled to match the
+    //    true pairwise inter-control-point distances in object space.
+    let mut cc_raw = [Vector3::zeros(); 4];
+    for j in 0..4 {
+        cc_raw[j] = Vector3::new(v0[j * 3] as f32, v0[j * 3 + 1] as f32, v0[j * 3 + 2] as f32);
+    }
+
+    let mut num = 0.0_f32;
+    let mut den = 0.0_f32;
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            let dw = (cw[i] - cw[j]).norm();
+            let dc = (cc_raw[i] - cc_raw[j]).norm();
+            num += dw * dc;
+            den += dc * dc;
+        }
+    }
+    if den < 1e-10 {
+        return None;
+    }
+    let scale = num / den;
+
+    // Test both `+scale` and `-scale`, choosing the sign that places points in front of camera.
+    let mut best: Option<(f32, Pose6D)> = None;
+    for sign in [1.0_f32, -1.0_f32] {
+        let s_val = scale * sign;
+        let cc = [
+            cc_raw[0] * s_val,
+            cc_raw[1] * s_val,
+            cc_raw[2] * s_val,
+            cc_raw[3] * s_val,
+        ];
+        if cc.iter().map(|p| p.z).sum::<f32>() <= 0.0 {
+            continue;
+        }
+        if let Some(pose) = kabsch_align(&cw, &cc)
+            && let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &pose)
+            && best.is_none_or(|(b, _)| rmse < b)
+        {
+            best = Some((rmse, pose));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Kabsch / Procrustes rigid alignment solving `dst_i ≈ R * src_i + t`.
+fn kabsch_align(src: &[Vector3<f32>; 4], dst: &[Vector3<f32>; 4]) -> Option<Pose6D> {
+    let cs = (src[0] + src[1] + src[2] + src[3]) * 0.25;
+    let cd = (dst[0] + dst[1] + dst[2] + dst[3]) * 0.25;
+    let mut h = Matrix3::<f32>::zeros();
+    for i in 0..4 {
+        h += (dst[i] - cd) * (src[i] - cs).transpose();
+    }
+    let rot = nearest_rotation(&h)?;
+    let t = cd - rot * cs;
+    Some(Pose6D::from_matrix_translation(rot, [t.x, t.y, t.z]))
 }
 
 /// Planar homography initialization (works for any 4+ coplanar or near-coplanar points by fitting

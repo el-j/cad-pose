@@ -117,9 +117,12 @@ impl DistanceFieldWorkspace {
         }
 
         // 2. Sobel gradients + 1-pixel Non-Maximum Suppression (NMS) for razor-sharp edge crests.
+        //    When `grad_threshold == 0`, automatically selects an adaptive threshold from the
+        //    image's gradient distribution (handles dark engine bays and bright sunlight alike).
         self.mag_sq[..n].fill(0);
         self.edges[..n].fill(0);
-        let thresh_sq = grad_threshold * grad_threshold;
+        let mut sum_mag_sq: u64 = 0;
+        let mut active_px: u64 = 0;
         for y in 1..(height - 1) {
             let row = y * width;
             let row_u = (y - 1) * width;
@@ -137,11 +140,22 @@ impl DistanceFieldWorkspace {
                 let gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
                 let gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
                 let idx = row + x;
+                let m2 = (gx * gx + gy * gy) as u32;
                 self.gx[idx] = gx as i16;
                 self.gy[idx] = gy as i16;
-                self.mag_sq[idx] = (gx * gx + gy * gy) as u32;
+                self.mag_sq[idx] = m2;
+                if m2 > 0 {
+                    sum_mag_sq += u64::from(m2);
+                    active_px += 1;
+                }
             }
         }
+        let thresh_sq = if grad_threshold == 0 {
+            let mean_m2 = sum_mag_sq / active_px.max(1);
+            (mean_m2.saturating_mul(2)).clamp(900, 12_000) as u32
+        } else {
+            grad_threshold * grad_threshold
+        };
 
         let mut edge_count = 0usize;
         for y in 2..(height - 2) {

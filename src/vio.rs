@@ -1,0 +1,623 @@
+//! Pure-Rust 6DoF Visual-Inertial Odometry (VIO):
+//! - 200 Hz IMU complementary gyroscope + accelerometer attitude tracker (`ImuAttitudeTracker`).
+//! - Grid-bucketed Shi-Tomasi corner detector + 2-level pyramidal Lucas–Kanade (KLT) sparse
+//!   optical flow with forward-backward outlier rejection.
+//! - IMU-derotated Huber-weighted 3D translation solver (`VisualInertialTracker`) producing full
+//!   6DoF camera motion between [`crate::refine_edge_icp`] keyframes.
+
+use crate::camera::{PinholeIntrinsics, Pose6D};
+use crate::distance_transform::downsample_2x;
+use nalgebra::{Matrix3, UnitQuaternion, Vector3};
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+/// A single IMU sensor sample in the camera optical frame (`+X` right, `+Y` down, `+Z` forward).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ImuSample {
+    /// Monotonic capture timestamp in nanoseconds.
+    pub timestamp_ns: u64,
+    /// Angular velocity `[wx, wy, wz]` in rad/s in camera optical frame.
+    pub gyro_rad_s: [f32; 3],
+    /// Linear acceleration `[ax, ay, az]` in m/s² (including upward gravity reaction `-Y` at rest).
+    pub accel_m_s2: [f32; 3],
+}
+
+/// Complementary gyroscope + accelerometer attitude tracker on SO(3).
+#[derive(Debug, Clone)]
+pub struct ImuAttitudeTracker {
+    orientation: UnitQuaternion<f32>,
+    anchor_orientation: UnitQuaternion<f32>,
+    last_timestamp_ns: Option<u64>,
+    gyro_weight: f32,
+}
+
+impl Default for ImuAttitudeTracker {
+    fn default() -> Self {
+        Self {
+            orientation: UnitQuaternion::identity(),
+            anchor_orientation: UnitQuaternion::identity(),
+            last_timestamp_ns: None,
+            gyro_weight: 0.98,
+        }
+    }
+}
+
+impl ImuAttitudeTracker {
+    /// Resets the attitude tracker state.
+    pub fn reset(&mut self) {
+        self.orientation = UnitQuaternion::identity();
+        self.anchor_orientation = UnitQuaternion::identity();
+        self.last_timestamp_ns = None;
+    }
+
+    /// Integrates one IMU sample into the orientation estimate.
+    pub fn push(&mut self, sample: ImuSample) {
+        let Some(prev_ns) = self.last_timestamp_ns else {
+            self.last_timestamp_ns = Some(sample.timestamp_ns);
+            return;
+        };
+        if sample.timestamp_ns <= prev_ns {
+            return;
+        }
+        let dt = ((sample.timestamp_ns - prev_ns) as f64 * 1e-9).clamp(0.0, 0.1) as f32;
+        self.last_timestamp_ns = Some(sample.timestamp_ns);
+
+        let w = Vector3::from(sample.gyro_rad_s);
+        let dq = UnitQuaternion::from_scaled_axis(w * dt);
+        let mut q_gyro = self.orientation * dq;
+        q_gyro.renormalize();
+
+        // Gentle gravity tilt correction when acceleration magnitude is near 1g.
+        let accel = Vector3::from(sample.accel_m_s2);
+        let mag = accel.norm();
+        if (7.5..=12.5).contains(&mag) {
+            let accel_world = (q_gyro * (accel / mag)).normalize();
+            let target_up = Vector3::new(0.0, -1.0, 0.0);
+            if let Some(tilt_corr) = UnitQuaternion::rotation_between(&accel_world, &target_up) {
+                let small_corr =
+                    UnitQuaternion::identity().slerp(&tilt_corr, 1.0 - self.gyro_weight);
+                let mut fused = small_corr * q_gyro;
+                fused.renormalize();
+                self.orientation = fused;
+                return;
+            }
+        }
+        self.orientation = q_gyro;
+    }
+
+    /// Marks the current IMU orientation as the reference anchor.
+    pub fn anchor_now(&mut self) {
+        self.anchor_orientation = self.orientation;
+    }
+
+    /// Relative camera rotation since [`Self::anchor_now`].
+    #[must_use]
+    pub fn delta_rotation_since_anchor(&self) -> UnitQuaternion<f32> {
+        let mut dq = self.anchor_orientation.inverse() * self.orientation;
+        dq.renormalize();
+        dq
+    }
+
+    /// Predicts an updated `Pose6D` (`object -> camera`) by applying the inverse IMU camera
+    /// rotation delta around the camera origin.
+    #[must_use]
+    pub fn predict_pose(&self, anchor_pose: Pose6D) -> Pose6D {
+        let r_delta = self.delta_rotation_since_anchor().inverse();
+        let mut rot = r_delta * anchor_pose.rotation;
+        rot.renormalize();
+        Pose6D::from_parts(rot, r_delta * anchor_pose.translation)
+    }
+}
+
+/// Configuration for [`VisualInertialTracker`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VioConfig {
+    /// Target number of tracked KLT features distributed across the image grid. Default: `64`.
+    pub max_features: usize,
+    /// Minimum Shi-Tomasi corner response to accept a new feature. Default: `120.0`.
+    pub min_corner_score: f32,
+    /// Maximum forward-backward KLT round-trip error (pixels) to keep a track. Default: `1.5`.
+    pub max_fb_error_px: f32,
+    /// Huber delta (normalized image units) for 3D translation IRLS. Default: `0.015`.
+    pub huber_delta_norm: f32,
+}
+
+impl Default for VioConfig {
+    fn default() -> Self {
+        Self {
+            max_features: 64,
+            min_corner_score: 120.0,
+            max_fb_error_px: 1.5,
+            huber_delta_norm: 0.015,
+        }
+    }
+}
+
+/// Telemetry returned by [`VisualInertialTracker::process_frame`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VioUpdate {
+    /// Updated 6DoF `object -> camera` pose.
+    pub pose: Pose6D,
+    /// Number of KLT features successfully tracked across this frame pair.
+    pub tracked_features: usize,
+    /// Estimated inter-frame translation delta `[tx, ty, tz]` in camera frame.
+    pub delta_translation: [f32; 3],
+}
+
+/// Pure-Rust 6DoF Visual-Inertial Odometry tracker combining 200 Hz IMU attitude tracking with
+/// 2-level pyramidal KLT optical flow and IMU-derotated 3D translation estimation.
+#[derive(Debug, Clone)]
+pub struct VisualInertialTracker {
+    config: VioConfig,
+    imu: ImuAttitudeTracker,
+    pose: Pose6D,
+    prev_gray: Vec<u8>,
+    prev_half: Vec<u8>,
+    curr_half: Vec<u8>,
+    width: usize,
+    height: usize,
+    features: Vec<[f32; 2]>,
+    initialized: bool,
+}
+
+impl Default for VisualInertialTracker {
+    fn default() -> Self {
+        Self::new(VioConfig::default())
+    }
+}
+
+impl VisualInertialTracker {
+    /// Creates a new 6DoF VIO tracker with `config`.
+    #[must_use]
+    pub fn new(config: VioConfig) -> Self {
+        Self {
+            config,
+            imu: ImuAttitudeTracker::default(),
+            pose: Pose6D::identity(),
+            prev_gray: Vec::new(),
+            prev_half: Vec::new(),
+            curr_half: Vec::new(),
+            width: 0,
+            height: 0,
+            features: Vec::new(),
+            initialized: false,
+        }
+    }
+
+    /// Resets the tracker and anchors it to an externally solved pose (e.g., from PnP or Edge-ICP).
+    pub fn set_pose(&mut self, pose: Pose6D) {
+        self.pose = pose;
+        self.imu.anchor_now();
+    }
+
+    /// Full reset (clears tracked features, previous frame, and IMU state).
+    pub fn reset(&mut self) {
+        self.imu.reset();
+        self.features.clear();
+        self.initialized = false;
+    }
+
+    /// Feeds raw IMU samples between camera frames (call at 100–200 Hz or in batches).
+    pub fn push_imu(&mut self, sample: ImuSample) {
+        self.imu.push(sample);
+    }
+
+    /// Returns the instantaneous IMU-predicted pose at render rate (60–120 FPS) without waiting
+    /// for a new camera frame.
+    #[must_use]
+    pub fn predict_current_pose(&self) -> Pose6D {
+        self.imu.predict_pose(self.pose)
+    }
+
+    /// Processes a new grayscale camera frame (`width × height`) together with accumulated IMU
+    /// rotation, tracks sparse features via 2-level pyramidal KLT, solves the IMU-derotated 3D
+    /// translation, and updates the 6DoF pose.
+    pub fn process_frame(
+        &mut self,
+        gray: &[u8],
+        width: usize,
+        height: usize,
+        intrinsics: &PinholeIntrinsics,
+    ) -> VioUpdate {
+        let n = width.saturating_mul(height);
+        if width < 32 || height < 32 || gray.len() < n {
+            return VioUpdate {
+                pose: self.predict_current_pose(),
+                tracked_features: 0,
+                delta_translation: [0.0; 3],
+            };
+        }
+
+        let (hw, hh) = downsample_2x(gray, width, height, &mut self.curr_half);
+
+        if !self.initialized || self.width != width || self.height != height {
+            self.width = width;
+            self.height = height;
+            self.prev_gray.resize(n, 0);
+            self.prev_gray.copy_from_slice(&gray[..n]);
+            self.prev_half.resize(hw * hh, 0);
+            self.prev_half.copy_from_slice(&self.curr_half[..hw * hh]);
+            self.features = detect_corners_grid(
+                gray,
+                width,
+                height,
+                self.config.max_features,
+                self.config.min_corner_score,
+                &[],
+            );
+            self.imu.anchor_now();
+            self.initialized = true;
+            return VioUpdate {
+                pose: self.pose,
+                tracked_features: self.features.len(),
+                delta_translation: [0.0; 3],
+            };
+        }
+
+        // 1. Inter-frame IMU rotation delta (`prev_cam -> curr_cam`).
+        let r_delta = self.imu.delta_rotation_since_anchor().inverse();
+        self.imu.anchor_now();
+
+        // 2. Track features prev -> curr with 2-level pyramidal KLT + forward-backward check.
+        let mut pairs: Vec<([f32; 2], [f32; 2])> = Vec::with_capacity(self.features.len());
+        let mut kept: Vec<[f32; 2]> = Vec::with_capacity(self.features.len());
+        let fb_sq = self.config.max_fb_error_px * self.config.max_fb_error_px;
+
+        for &pt in &self.features {
+            // Predict initial KLT position using IMU rotation so fast turns stay inside the patch!
+            let ray = intrinsics.unproject(pt);
+            let rot_ray = r_delta * Vector3::from(ray);
+            let init_guess = intrinsics
+                .project([rot_ray.x, rot_ray.y, rot_ray.z])
+                .unwrap_or(pt);
+
+            if let Some(curr_pt) = track_klt_pyramid(
+                &self.prev_gray,
+                &self.prev_half,
+                gray,
+                &self.curr_half,
+                width,
+                height,
+                hw,
+                hh,
+                pt,
+                init_guess,
+            ) && let Some(back_pt) = track_klt_pyramid(
+                gray,
+                &self.curr_half,
+                &self.prev_gray,
+                &self.prev_half,
+                width,
+                height,
+                hw,
+                hh,
+                curr_pt,
+                pt,
+            ) {
+                let err_sq = (back_pt[0] - pt[0]).powi(2) + (back_pt[1] - pt[1]).powi(2);
+                if err_sq <= fb_sq {
+                    pairs.push((pt, curr_pt));
+                    kept.push(curr_pt);
+                }
+            }
+        }
+
+        // 3. Solve IMU-derotated 3D camera translation via Huber-weighted IRLS.
+        let z_ref = self.pose.translation.z.abs().max(0.15);
+        let delta_t = if pairs.len() >= 6 {
+            solve_derotated_translation(
+                &pairs,
+                r_delta,
+                intrinsics,
+                z_ref,
+                self.config.huber_delta_norm,
+            )
+        } else {
+            Vector3::zeros()
+        };
+
+        // 4. Apply full 6DoF update `T_curr = (R_delta, delta_t) * T_prev`.
+        let mut new_rot = r_delta * self.pose.rotation;
+        new_rot.renormalize();
+        let new_trans = r_delta * self.pose.translation + delta_t;
+        self.pose = Pose6D::from_parts(new_rot, new_trans);
+
+        // 5. Replenish lost features across empty grid cells and swap pyramid buffers.
+        if kept.len() < self.config.max_features * 3 / 4 {
+            let extra = detect_corners_grid(
+                gray,
+                width,
+                height,
+                self.config.max_features,
+                self.config.min_corner_score,
+                &kept,
+            );
+            kept.extend(extra);
+        }
+        self.features = kept;
+        self.prev_gray.copy_from_slice(&gray[..n]);
+        self.prev_half.copy_from_slice(&self.curr_half[..hw * hh]);
+
+        VioUpdate {
+            pose: self.pose,
+            tracked_features: pairs.len(),
+            delta_translation: [delta_t.x, delta_t.y, delta_t.z],
+        }
+    }
+}
+
+/// Solves `t = [tx, ty, tz]` from IMU-derotated optical flow pairs using Huber-weighted IRLS:
+/// `x1 - x_r = (tx - x1 * tz) / z_ref`, `y1 - y_r = (ty - y1 * tz) / z_ref`.
+fn solve_derotated_translation(
+    pairs: &[([f32; 2], [f32; 2])],
+    r_delta: UnitQuaternion<f32>,
+    intrinsics: &PinholeIntrinsics,
+    z_ref: f32,
+    huber_delta: f32,
+) -> Vector3<f32> {
+    let mut t = Vector3::<f32>::zeros();
+    let inv_z = 1.0 / z_ref.max(0.05);
+
+    for _ in 0..4 {
+        let mut h = Matrix3::<f32>::zeros();
+        let mut g = Vector3::<f32>::zeros();
+        for &(p0, p1) in pairs {
+            let r0 = intrinsics.unproject(p0);
+            let rr = r_delta * Vector3::from(r0);
+            if rr.z <= 1e-4 {
+                continue;
+            }
+            let xr = rr.x / rr.z;
+            let yr = rr.y / rr.z;
+
+            let r1 = intrinsics.unproject(p1);
+            let x1 = r1[0];
+            let y1 = r1[1];
+
+            let bx = x1 - xr;
+            let by = y1 - yr;
+
+            let jx = Vector3::new(inv_z, 0.0, -x1 * inv_z);
+            let jy = Vector3::new(0.0, inv_z, -y1 * inv_z);
+
+            let rx = jx.dot(&t) - bx;
+            let ry = jy.dot(&t) - by;
+            let r_mag = (rx * rx + ry * ry).sqrt();
+            let w = if r_mag <= huber_delta {
+                1.0
+            } else {
+                huber_delta / r_mag
+            };
+
+            h += (jx * jx.transpose() + jy * jy.transpose()) * w;
+            g += (jx * rx + jy * ry) * w;
+        }
+        // Small Tikhonov regularization stabilizes depth (`tz`) when motion is purely lateral.
+        h[(0, 0)] += 1e-4;
+        h[(1, 1)] += 1e-4;
+        h[(2, 2)] += 5e-4;
+        let Some(chol) = h.cholesky() else {
+            break;
+        };
+        let step = -chol.solve(&g);
+        t += step;
+        if step.norm() < 1e-5 {
+            break;
+        }
+    }
+    t
+}
+
+/// 2-level pyramidal Lucas–Kanade (KLT) sparse feature tracker (`7 × 7` patch, inverse-compositional).
+#[allow(clippy::too_many_arguments)]
+fn track_klt_pyramid(
+    prev_fine: &[u8],
+    prev_coarse: &[u8],
+    curr_fine: &[u8],
+    curr_coarse: &[u8],
+    w: usize,
+    h: usize,
+    hw: usize,
+    hh: usize,
+    pt_prev: [f32; 2],
+    init_curr: [f32; 2],
+) -> Option<[f32; 2]> {
+    let coarse = track_klt_level(
+        prev_coarse,
+        curr_coarse,
+        hw,
+        hh,
+        [pt_prev[0] * 0.5, pt_prev[1] * 0.5],
+        [init_curr[0] * 0.5, init_curr[1] * 0.5],
+        6,
+    )?;
+    track_klt_level(
+        prev_fine,
+        curr_fine,
+        w,
+        h,
+        pt_prev,
+        [coarse[0] * 2.0, coarse[1] * 2.0],
+        8,
+    )
+}
+
+fn track_klt_level(
+    prev: &[u8],
+    curr: &[u8],
+    w: usize,
+    h: usize,
+    p0: [f32; 2],
+    mut p1: [f32; 2],
+    max_iters: usize,
+) -> Option<[f32; 2]> {
+    const R: i32 = 3; // 7x7 patch
+    let margin = (R + 2) as f32;
+    if p0[0] < margin
+        || p0[1] < margin
+        || p0[0] >= (w as f32 - margin)
+        || p0[1] >= (h as f32 - margin)
+    {
+        return None;
+    }
+
+    // Precompute template patch intensities & spatial gradients in `prev`.
+    let mut t_val = [0.0_f32; 49];
+    let mut t_gx = [0.0_f32; 49];
+    let mut t_gy = [0.0_f32; 49];
+    let mut h00 = 0.0_f32;
+    let mut h01 = 0.0_f32;
+    let mut h11 = 0.0_f32;
+
+    let mut k = 0usize;
+    for dy in -R..=R {
+        for dx in -R..=R {
+            let x = p0[0] + dx as f32;
+            let y = p0[1] + dy as f32;
+            let v = sample_gray(prev, w, x, y);
+            let gx = 0.5 * (sample_gray(prev, w, x + 1.0, y) - sample_gray(prev, w, x - 1.0, y));
+            let gy = 0.5 * (sample_gray(prev, w, x, y + 1.0) - sample_gray(prev, w, x, y - 1.0));
+            t_val[k] = v;
+            t_gx[k] = gx;
+            t_gy[k] = gy;
+            h00 += gx * gx;
+            h01 += gx * gy;
+            h11 += gy * gy;
+            k += 1;
+        }
+    }
+
+    let det = h00 * h11 - h01 * h01;
+    if det < 1e-2 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+
+    for _ in 0..max_iters {
+        if p1[0] < margin
+            || p1[1] < margin
+            || p1[0] >= (w as f32 - margin)
+            || p1[1] >= (h as f32 - margin)
+        {
+            return None;
+        }
+        let mut b0 = 0.0_f32;
+        let mut b1 = 0.0_f32;
+        let mut idx = 0usize;
+        for dy in -R..=R {
+            for dx in -R..=R {
+                let c = sample_gray(curr, w, p1[0] + dx as f32, p1[1] + dy as f32);
+                let err = t_val[idx] - c;
+                b0 += t_gx[idx] * err;
+                b1 += t_gy[idx] * err;
+                idx += 1;
+            }
+        }
+        let du = (h11 * b0 - h01 * b1) * inv_det;
+        let dv = (-h01 * b0 + h00 * b1) * inv_det;
+        p1[0] += du;
+        p1[1] += dv;
+        if du * du + dv * dv < 1e-4 {
+            break;
+        }
+    }
+
+    if p1[0] < margin
+        || p1[1] < margin
+        || p1[0] >= (w as f32 - margin)
+        || p1[1] >= (h as f32 - margin)
+    {
+        return None;
+    }
+    Some(p1)
+}
+
+#[inline]
+fn sample_gray(img: &[u8], w: usize, x: f32, y: f32) -> f32 {
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let i = y0 * w + x0;
+    let v00 = f32::from(img[i]);
+    let v10 = f32::from(img[i + 1]);
+    let v01 = f32::from(img[i + w]);
+    let v11 = f32::from(img[i + w + 1]);
+    let top = v00 + (v10 - v00) * fx;
+    let bot = v01 + (v11 - v01) * fx;
+    top + (bot - top) * fy
+}
+
+/// Grid-bucketed Shi-Tomasi corner detector returning new corners in cells without existing tracks.
+fn detect_corners_grid(
+    gray: &[u8],
+    w: usize,
+    h: usize,
+    max_total: usize,
+    min_score: f32,
+    existing: &[[f32; 2]],
+) -> Vec<[f32; 2]> {
+    const GX: usize = 8;
+    const GY: usize = 6;
+    if existing.len() >= max_total || w < 24 || h < 24 {
+        return Vec::new();
+    }
+
+    let mut occupied = [false; GX * GY];
+    let cell_w = (w as f32) / (GX as f32);
+    let cell_h = (h as f32) / (GY as f32);
+    for p in existing {
+        let cx = ((p[0] / cell_w) as usize).min(GX - 1);
+        let cy = ((p[1] / cell_h) as usize).min(GY - 1);
+        occupied[cy * GX + cx] = true;
+    }
+
+    let mut best_score = [min_score; GX * GY];
+    let mut best_pt: [Option<[f32; 2]>; GX * GY] = [None; GX * GY];
+
+    // Stride-2 scan over interior for fast Shi-Tomasi minimum-eigenvalue response.
+    for y in (6..(h - 6)).step_by(2) {
+        let cy = ((y as f32 / cell_h) as usize).min(GY - 1);
+        for x in (6..(w - 6)).step_by(2) {
+            let cx = ((x as f32 / cell_w) as usize).min(GX - 1);
+            let cell = cy * GX + cx;
+            if occupied[cell] {
+                continue;
+            }
+            let mut sxx = 0.0_f32;
+            let mut sxy = 0.0_f32;
+            let mut syy = 0.0_f32;
+            for dy in -1..=1_i32 {
+                let row = (y as i32 + dy) as usize * w;
+                for dx in -1..=1_i32 {
+                    let px = (x as i32 + dx) as usize;
+                    let gx = 0.5 * (f32::from(gray[row + px + 1]) - f32::from(gray[row + px - 1]));
+                    let gy = 0.5 * (f32::from(gray[row + w + px]) - f32::from(gray[row - w + px]));
+                    sxx += gx * gx;
+                    sxy += gx * gy;
+                    syy += gy * gy;
+                }
+            }
+            let trace = sxx + syy;
+            let diff = sxx - syy;
+            let disc = (diff * diff + 4.0 * sxy * sxy).sqrt();
+            let lambda_min = 0.5 * (trace - disc);
+            if lambda_min > best_score[cell] {
+                best_score[cell] = lambda_min;
+                best_pt[cell] = Some([x as f32, y as f32]);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let limit = max_total.saturating_sub(existing.len());
+    for pt in best_pt.into_iter().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        out.push(pt);
+    }
+    out
+}

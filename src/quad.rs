@@ -1,0 +1,446 @@
+//! Pure-Rust adaptive fiducial quad detector and 6DoF planar pose estimator.
+//!
+//! Detects dark rectangular/square calibration targets on light backgrounds (e.g., magnetic
+//! workshop tags or AprilTag-style borders) under uneven lighting using an integral-image local
+//! threshold, connected-component analysis, convex hull quad fitting, and [`crate::solve_planar_quad`].
+
+use crate::camera::{PinholeIntrinsics, Pose6D};
+use crate::pnp::solve_planar_quad;
+
+/// Configuration for [`detect_quads`] and [`detect_and_solve_quads`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuadDetectorConfig {
+    /// Half-window radius (pixels) for local adaptive thresholding. Default: `15`.
+    pub window_radius: usize,
+    /// Minimum darkness delta below local mean to classify a pixel as dark foreground. Default: `18`.
+    pub threshold_offset: i32,
+    /// Minimum quad area in pixels². Default: `250.0`.
+    pub min_area_px: f32,
+    /// Maximum fraction of image area a single quad may occupy. Default: `0.6`.
+    pub max_area_fraction: f32,
+    /// Minimum ratio `quad_area / convex_hull_area` to reject circles and non-quad blobs
+    /// (works for both solid squares and hollow AprilTag/ArUco borders). Default: `0.85`.
+    pub min_fill_ratio: f32,
+}
+
+impl Default for QuadDetectorConfig {
+    fn default() -> Self {
+        Self {
+            window_radius: 15,
+            threshold_offset: 18,
+            min_area_px: 250.0,
+            max_area_fraction: 0.6,
+            min_fill_ratio: 0.85,
+        }
+    }
+}
+
+/// A detected 2D quadrilateral target with its solved 6DoF pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DetectedQuad {
+    /// Sub-pixel corners ordered clockwise starting from top-left: `[TL, TR, BR, BL]`.
+    pub corners: [[f32; 2]; 4],
+    /// Solved 6DoF target-to-camera pose (`Z = 0` plane centered on the quad).
+    pub pose: Pose6D,
+    /// Reprojection RMSE in pixels from [`solve_planar_quad`].
+    pub rmse_px: f32,
+    /// Projected screen area in pixels².
+    pub area_px: f32,
+}
+
+/// Detects dark convex quadrilaterals in a grayscale frame and returns their ordered 2D corners
+/// `[TL, TR, BR, BL]`.
+#[must_use]
+pub fn detect_quads(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    config: &QuadDetectorConfig,
+) -> Vec<[[f32; 2]; 4]> {
+    let n = width.saturating_mul(height);
+    if width < 16 || height < 16 || gray.len() < n {
+        return Vec::new();
+    }
+
+    // 1. Build 2D integral image `(width + 1) x (height + 1)` for O(1) local-mean thresholding.
+    let iw = width + 1;
+    let mut integral = vec![0u32; iw * (height + 1)];
+    for y in 0..height {
+        let mut row_sum = 0u32;
+        let g_row = y * width;
+        let i_row = (y + 1) * iw;
+        let i_prev = y * iw;
+        for x in 0..width {
+            row_sum += u32::from(gray[g_row + x]);
+            integral[i_row + x + 1] = integral[i_prev + x + 1] + row_sum;
+        }
+    }
+
+    let r = config.window_radius.max(3);
+    let mut binary = vec![0u8; n];
+    for y in 1..(height - 1) {
+        let y0 = y.saturating_sub(r);
+        let y1 = (y + r + 1).min(height);
+        for x in 1..(width - 1) {
+            let x0 = x.saturating_sub(r);
+            let x1 = (x + r + 1).min(width);
+            let area = ((x1 - x0) * (y1 - y0)) as u32;
+            let sum = integral[y1 * iw + x1] + integral[y0 * iw + x0]
+                - integral[y0 * iw + x1]
+                - integral[y1 * iw + x0];
+            let mean = (sum / area.max(1)) as i32;
+            if i32::from(gray[y * width + x]) + config.threshold_offset < mean {
+                binary[y * width + x] = 1;
+            }
+        }
+    }
+
+    // 2. BFS connected components on dark foreground pixels, keeping boundary pixels per blob.
+    let mut visited = vec![0u8; n];
+    let mut queue: Vec<(usize, usize)> = Vec::new();
+    let max_area = (n as f32) * config.max_area_fraction;
+    let mut quads = Vec::new();
+
+    for sy in 2..(height - 2) {
+        for sx in 2..(width - 2) {
+            let sidx = sy * width + sx;
+            if binary[sidx] == 0 || visited[sidx] != 0 {
+                continue;
+            }
+            visited[sidx] = 1;
+            queue.clear();
+            queue.push((sx, sy));
+            let mut head = 0usize;
+            let mut touches_border = false;
+            let mut boundary: Vec<[f32; 2]> = Vec::new();
+
+            while head < queue.len() {
+                let (x, y) = queue[head];
+                head += 1;
+                if x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2 {
+                    touches_border = true;
+                }
+                let mut is_border = false;
+                let mut ox = 0.0_f32;
+                let mut oy = 0.0_f32;
+                for (nx, ny, dx, dy) in [
+                    (x - 1, y, -1.0_f32, 0.0_f32),
+                    (x + 1, y, 1.0_f32, 0.0_f32),
+                    (x, y - 1, 0.0_f32, -1.0_f32),
+                    (x, y + 1, 0.0_f32, 1.0_f32),
+                ] {
+                    let nidx = ny * width + nx;
+                    if binary[nidx] == 0 {
+                        is_border = true;
+                        ox += dx;
+                        oy += dy;
+                    } else if visited[nidx] == 0 {
+                        visited[nidx] = 1;
+                        queue.push((nx, ny));
+                    }
+                }
+                if is_border {
+                    // Place boundary sample at the exact midpoint between dark pixel and background.
+                    let norm = (ox * ox + oy * oy).sqrt().max(1.0);
+                    boundary.push([
+                        x as f32 + 0.5 + 0.5 * (ox / norm),
+                        y as f32 + 0.5 + 0.5 * (oy / norm),
+                    ]);
+                }
+            }
+
+            let comp_area = queue.len() as f32;
+            if touches_border
+                || comp_area < config.min_area_px
+                || comp_area > max_area
+                || boundary.len() < 12
+            {
+                continue;
+            }
+
+            if let Some(corners) = fit_quad_to_boundary(&boundary, config.min_fill_ratio) {
+                quads.push(corners);
+            }
+        }
+    }
+
+    quads
+}
+
+/// Detects dark fiducial quads and immediately solves their 6DoF pose via [`solve_planar_quad`],
+/// sorted largest projected area first.
+#[must_use]
+pub fn detect_and_solve_quads(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    quad_size_xy: [f32; 2],
+    intrinsics: &PinholeIntrinsics,
+    config: &QuadDetectorConfig,
+) -> Vec<DetectedQuad> {
+    let mut results = Vec::new();
+    for corners in detect_quads(gray, width, height, config) {
+        if let Ok(sol) = solve_planar_quad(quad_size_xy, &corners, intrinsics)
+            && sol.rmse_px < 4.0
+        {
+            results.push(DetectedQuad {
+                corners,
+                pose: sol.pose,
+                rmse_px: sol.rmse_px,
+                area_px: quad_area(&corners),
+            });
+        }
+    }
+    results.sort_by(|a, b| b.area_px.total_cmp(&a.area_px));
+    results
+}
+
+fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Option<[[f32; 2]; 4]> {
+    let hull = convex_hull(boundary);
+    if hull.len() < 4 {
+        return None;
+    }
+
+    // Find the 4 corners that maximize the inscribed quadrilateral area.
+    let raw_quad = max_area_quad(&hull)?;
+    let area = quad_area(&raw_quad);
+    let h_area = polygon_area(&hull);
+    if area < 100.0 || h_area < 100.0 {
+        return None;
+    }
+    // A true quad covers ~100% of its convex hull; circles cover at most 2/pi ≈ 63.6%.
+    if (area / h_area) < min_quad_hull_ratio {
+        return None;
+    }
+
+    // Refine each of the 4 corners by fitting lines to the boundary pixels along each edge and
+    // intersecting adjacent lines for sub-pixel accuracy!
+    let refined = refine_quad_edges(boundary, &raw_quad).unwrap_or(raw_quad);
+    Some(order_corners_cw(refined))
+}
+
+fn polygon_area(poly: &[[f32; 2]]) -> f32 {
+    let m = poly.len();
+    if m < 3 {
+        return 0.0;
+    }
+    let mut s = 0.0_f32;
+    for i in 0..m {
+        let j = (i + 1) % m;
+        s += poly[i][0] * poly[j][1] - poly[j][0] * poly[i][1];
+    }
+    (s * 0.5).abs()
+}
+
+/// Andrew's monotone chain convex hull (returns vertices in CCW order).
+fn convex_hull(pts: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut sorted = pts.to_vec();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    sorted.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4);
+    if sorted.len() < 3 {
+        return sorted;
+    }
+
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+
+    let mut lower = Vec::new();
+    for &p in &sorted {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper = Vec::new();
+    for &p in sorted.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// Finds 4 vertices on a convex polygon maximizing quadrilateral area.
+fn max_area_quad(hull: &[[f32; 2]]) -> Option<[[f32; 2]; 4]> {
+    let m = hull.len();
+    if m < 4 {
+        return None;
+    }
+    if m == 4 {
+        return Some([hull[0], hull[1], hull[2], hull[3]]);
+    }
+
+    // 1. Find the farthest pair (i0, i2) on the hull (diagonal 1).
+    let mut i0 = 0usize;
+    let mut i2 = 2usize;
+    let mut best_d2 = -1.0_f32;
+    for a in 0..m {
+        for b in (a + 1)..m {
+            let dx = hull[b][0] - hull[a][0];
+            let dy = hull[b][1] - hull[a][1];
+            let d2 = dx * dx + dy * dy;
+            if d2 > best_d2 {
+                best_d2 = d2;
+                i0 = a;
+                i2 = b;
+            }
+        }
+    }
+
+    // 2. Find the farthest vertices on each side of diagonal (i0, i2).
+    let tri_area = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5
+    };
+    let mut i1 = (i0 + 1) % m;
+    let mut best1 = -1.0_f32;
+    let mut i3 = (i2 + 1) % m;
+    let mut best3 = -1.0_f32;
+
+    for k in 0..m {
+        let a = tri_area(hull[i0], hull[i2], hull[k]);
+        if a > best1 {
+            best1 = a;
+            i1 = k;
+        }
+        if -a > best3 {
+            best3 = -a;
+            i3 = k;
+        }
+    }
+    if best1 <= 1.0 || best3 <= 1.0 {
+        return None;
+    }
+
+    // 3. Coordinate ascent: refine each vertex while keeping it on its own side of the diagonal.
+    let mut idx = [i0, i1, i2, i3];
+    for _ in 0..3 {
+        for slot in 0..4 {
+            let prev = hull[idx[(slot + 3) % 4]];
+            let next = hull[idx[(slot + 1) % 4]];
+            let cur_signed = tri_area(prev, hull[idx[slot]], next);
+            let sign = if cur_signed >= 0.0 { 1.0 } else { -1.0 };
+            let mut best_k = idx[slot];
+            let mut best_a = cur_signed * sign;
+            for (k, &pt) in hull.iter().enumerate() {
+                let a = tri_area(prev, pt, next) * sign;
+                if a > best_a {
+                    best_a = a;
+                    best_k = k;
+                }
+            }
+            idx[slot] = best_k;
+        }
+    }
+
+    Some([hull[idx[0]], hull[idx[1]], hull[idx[2]], hull[idx[3]]])
+}
+
+/// Refines quad corners to sub-pixel precision by fitting lines to the interior of each edge.
+fn refine_quad_edges(boundary: &[[f32; 2]], quad: &[[f32; 2]; 4]) -> Option<[[f32; 2]; 4]> {
+    let mut lines = [[0.0_f32; 3]; 4]; // ax + by + c = 0
+    for e in 0..4 {
+        let a = quad[e];
+        let b = quad[(e + 1) % 4];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 6.0 {
+            return None;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+
+        // Collect boundary points close to the middle 70% of segment (a, b).
+        let mut pts = Vec::new();
+        for &p in boundary {
+            let rx = p[0] - a[0];
+            let ry = p[1] - a[1];
+            let proj = rx * ux + ry * uy;
+            if proj > len * 0.15 && proj < len * 0.85 {
+                let perp = (rx * (-uy) + ry * ux).abs();
+                if perp < 2.5 {
+                    pts.push(p);
+                }
+            }
+        }
+        lines[e] = fit_line_2d(&pts)?;
+    }
+
+    let mut out = [[0.0_f32; 2]; 4];
+    for i in 0..4 {
+        let l1 = lines[(i + 3) % 4];
+        let l2 = lines[i];
+        let det = l1[0] * l2[1] - l2[0] * l1[1];
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        out[i] = [
+            (l1[1] * l2[2] - l2[1] * l1[2]) / det,
+            (l2[0] * l1[2] - l1[0] * l2[2]) / det,
+        ];
+    }
+    Some(out)
+}
+
+fn fit_line_2d(pts: &[[f32; 2]]) -> Option<[f32; 3]> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let n = pts.len() as f32;
+    let mx = pts.iter().map(|p| p[0]).sum::<f32>() / n;
+    let my = pts.iter().map(|p| p[1]).sum::<f32>() / n;
+    let mut sxx = 0.0_f32;
+    let mut sxy = 0.0_f32;
+    let mut syy = 0.0_f32;
+    for p in pts {
+        let dx = p[0] - mx;
+        let dy = p[1] - my;
+        sxx += dx * dx;
+        sxy += dx * dy;
+        syy += dy * dy;
+    }
+    // Normal is the eigenvector of the smallest eigenvalue of the 2x2 covariance matrix.
+    let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let (st, ct) = theta.sin_cos();
+    let nx = -st;
+    let ny = ct;
+    let c = -(nx * mx + ny * my);
+    Some([nx, ny, c])
+}
+
+/// Orders 4 corners clockwise in image coordinates (`+X` right, `+Y` down) starting at top-left.
+fn order_corners_cw(mut c: [[f32; 2]; 4]) -> [[f32; 2]; 4] {
+    let cx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) * 0.25;
+    let cy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) * 0.25;
+    // Sort by angle around centroid in image space (clockwise from -X/-Y).
+    c.sort_by(|a, b| {
+        let aa = (a[1] - cy).atan2(a[0] - cx);
+        let ba = (b[1] - cy).atan2(b[0] - cx);
+        aa.total_cmp(&ba)
+    });
+    // Rotate array so the corner with minimum (x + y) (top-left) is index 0.
+    let mut tl = 0usize;
+    let mut best = f32::INFINITY;
+    for (i, p) in c.iter().enumerate() {
+        let s = p[0] + p[1];
+        if s < best {
+            best = s;
+            tl = i;
+        }
+    }
+    [c[tl], c[(tl + 1) % 4], c[(tl + 2) % 4], c[(tl + 3) % 4]]
+}
+
+fn quad_area(c: &[[f32; 2]; 4]) -> f32 {
+    let mut s = 0.0_f32;
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        s += c[i][0] * c[j][1] - c[j][0] * c[i][1];
+    }
+    (s * 0.5).abs()
+}
