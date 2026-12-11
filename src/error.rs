@@ -1,0 +1,46 @@
+//! Error types for `cad-pose`.
+
+use thiserror::Error;
+
+/// Errors returned by pose estimation and edge-ICP refinement routines.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum PoseError {
+    /// Fewer 2D–3D correspondences were provided than the solver requires.
+    #[error("insufficient correspondences: need at least {needed}, got {got}")]
+    InsufficientCorrespondences {
+        /// Minimum number of point pairs required.
+        needed: usize,
+        /// Number of point pairs supplied.
+        got: usize,
+    },
+
+    /// Input 2D and 3D slice lengths did not match.
+    #[error("mismatched correspondence lengths: {len_3d} 3D points vs {len_2d} 2D points")]
+    LengthMismatch {
+        /// Number of 3D points.
+        len_3d: usize,
+        /// Number of 2D points.
+        len_2d: usize,
+    },
+
+    /// The supplied geometry or correspondences are degenerate (e.g., collinear or behind camera).
+    #[error("degenerate geometry or ill-conditioned pose configuration")]
+    DegenerateGeometry,
+
+    /// The grayscale image buffer length does not match `width * height`.
+    #[error("image buffer size mismatch: expected at least {expected} bytes, got {got}")]
+    ImageSizeMismatch {
+        /// Minimum required byte length (`width * height`).
+        expected: usize,
+        /// Actual slice length.
+        got: usize,
+    },
+
+    /// The [`crate::EdgeModel`] contains no edge points to track.
+    #[error("edge model is empty")]
+    EmptyEdgeModel,
+
+    /// No visible edge points projected inside the image frame.
+    #[error("no visible edge points projected inside the camera image")]
+    NoVisibleEdges,
+}

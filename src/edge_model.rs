@@ -1,0 +1,239 @@
+//! 3D CAD crease and silhouette edge extraction for model-based tracking.
+
+use nalgebra::Vector3;
+use std::collections::HashMap;
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+/// Configuration for extracting trackable 3D edges from a triangle mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct EdgeConfig {
+    /// Minimum dihedral angle (degrees) between adjacent faces for an edge to be kept as a crease.
+    /// Default: `35.0`.
+    pub crease_angle_deg: f32,
+    /// Target spacing between sampled points along edges (in mesh units, e.g., `0.01` = 10 mm).
+    /// Default: `0.01`.
+    pub sample_spacing: f32,
+    /// Maximum number of sampled edge points to retain (prevents dense CAD meshes from blowing
+    /// the frame budget). Default: `1200`.
+    pub max_points: usize,
+    /// Include open boundary edges (edges belonging to only one triangle). Default: `true`.
+    pub include_boundaries: bool,
+}
+
+impl Default for EdgeConfig {
+    fn default() -> Self {
+        Self {
+            crease_angle_deg: 35.0,
+            sample_spacing: 0.01,
+            max_points: 1200,
+            include_boundaries: true,
+        }
+    }
+}
+
+/// A single sampled 3D point on a CAD crease or boundary edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct EdgePoint {
+    /// 3D point position in object coordinates.
+    pub pos: [f32; 3],
+    /// Unit tangent direction along the edge in object coordinates.
+    pub dir: [f32; 3],
+    /// Unit outward normal of the first adjacent triangle.
+    pub normal_a: [f32; 3],
+    /// Unit outward normal of the second adjacent triangle (`None` for boundary edges).
+    pub normal_b: Option<[f32; 3]>,
+    /// Optional user-defined tag (e.g., sub-mesh or part index).
+    pub tag: u32,
+}
+
+impl EdgePoint {
+    /// Returns `true` if at least one adjacent face of this edge faces the camera origin.
+    #[inline]
+    #[must_use]
+    pub fn is_facing_camera(&self, cam_origin_obj: [f32; 3]) -> bool {
+        let vx = cam_origin_obj[0] - self.pos[0];
+        let vy = cam_origin_obj[1] - self.pos[1];
+        let vz = cam_origin_obj[2] - self.pos[2];
+        let dot_a = self.normal_a[0] * vx + self.normal_a[1] * vy + self.normal_a[2] * vz;
+        if dot_a > 0.0 {
+            return true;
+        }
+        match self.normal_b {
+            Some(nb) => nb[0] * vx + nb[1] * vy + nb[2] * vz > 0.0,
+            None => true,
+        }
+    }
+}
+
+/// Precomputed 3D edge representation of a CAD mesh for real-time Edge-ICP tracking.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct EdgeModel {
+    /// Sampled 3D crease and boundary points.
+    pub points: Vec<EdgePoint>,
+}
+
+/// Borrowed triangle sub-mesh with a user-defined tag (e.g., part or assembly ID).
+#[derive(Debug, Clone, Copy)]
+pub struct TaggedSubmesh<'a> {
+    /// Vertex positions in object coordinates.
+    pub vertices: &'a [[f32; 3]],
+    /// Triangle index triples into `vertices`.
+    pub indices: &'a [[u32; 3]],
+    /// User-defined tag copied onto every extracted [`EdgePoint`].
+    pub tag: u32,
+}
+
+struct KeptSegment {
+    a: Vector3<f32>,
+    b: Vector3<f32>,
+    normal_a: Vector3<f32>,
+    normal_b: Option<Vector3<f32>>,
+    tag: u32,
+}
+
+struct EdgeRecord {
+    a: u32,
+    b: u32,
+    normal_a: Vector3<f32>,
+    normal_b: Option<Vector3<f32>>,
+    tag: u32,
+}
+
+impl EdgeModel {
+    /// Extracts sharp crease and boundary edges from an indexed triangle mesh.
+    #[must_use]
+    pub fn from_triangles(vertices: &[[f32; 3]], indices: &[[u32; 3]], config: EdgeConfig) -> Self {
+        Self::from_tagged_submeshes(
+            &[TaggedSubmesh {
+                vertices,
+                indices,
+                tag: 0,
+            }],
+            config,
+        )
+    }
+
+    /// Extracts sharp crease and boundary edges from multiple tagged sub-meshes.
+    #[must_use]
+    pub fn from_tagged_submeshes(submeshes: &[TaggedSubmesh<'_>], config: EdgeConfig) -> Self {
+        let cos_thresh = config.crease_angle_deg.to_radians().cos();
+        let mut kept_segments: Vec<KeptSegment> = Vec::new();
+        let mut total_length = 0.0_f32;
+
+        for sub in submeshes {
+            let verts = sub.vertices;
+            let tris = sub.indices;
+            let tag = sub.tag;
+            let mut edges: HashMap<(u32, u32), EdgeRecord> = HashMap::with_capacity(tris.len() * 2);
+            for tri in tris {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if i0 >= verts.len() || i1 >= verts.len() || i2 >= verts.len() {
+                    continue;
+                }
+                let p0 = Vector3::from(verts[i0]);
+                let p1 = Vector3::from(verts[i1]);
+                let p2 = Vector3::from(verts[i2]);
+                let cross = (p1 - p0).cross(&(p2 - p0));
+                let area2 = cross.norm();
+                if area2 <= 1e-9 {
+                    continue;
+                }
+                let normal = cross / area2;
+
+                for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                    let key = if u < v { (u, v) } else { (v, u) };
+                    edges
+                        .entry(key)
+                        .and_modify(|rec| {
+                            if rec.normal_b.is_none() {
+                                rec.normal_b = Some(normal);
+                            }
+                        })
+                        .or_insert(EdgeRecord {
+                            a: key.0,
+                            b: key.1,
+                            normal_a: normal,
+                            normal_b: None,
+                            tag,
+                        });
+                }
+            }
+
+            for rec in edges.values() {
+                let keep = match rec.normal_b {
+                    None => config.include_boundaries,
+                    Some(nb) => rec.normal_a.dot(&nb) <= cos_thresh,
+                };
+                if !keep {
+                    continue;
+                }
+                let pa = Vector3::from(verts[rec.a as usize]);
+                let pb = Vector3::from(verts[rec.b as usize]);
+                let len = (pb - pa).norm();
+                if len > 1e-6 {
+                    total_length += len;
+                    kept_segments.push(KeptSegment {
+                        a: pa,
+                        b: pb,
+                        normal_a: rec.normal_a,
+                        normal_b: rec.normal_b,
+                        tag: rec.tag,
+                    });
+                }
+            }
+        }
+
+        if kept_segments.is_empty() || config.max_points == 0 {
+            return Self { points: Vec::new() };
+        }
+
+        // Adapt spacing upward if the mesh has many edges so we respect `max_points`.
+        let min_spacing = total_length / (config.max_points as f32);
+        let spacing = config.sample_spacing.max(min_spacing).max(1e-5);
+
+        let mut points = Vec::with_capacity(config.max_points.min(kept_segments.len() * 4));
+        for seg in kept_segments {
+            let diff = seg.b - seg.a;
+            let len = diff.norm();
+            let dir = diff / len;
+            let steps = ((len / spacing).ceil() as usize).max(1);
+            for s in 0..steps {
+                if points.len() >= config.max_points {
+                    break;
+                }
+                // Sample segment midpoints so corners aren't double-counted.
+                let t = (s as f32 + 0.5) / (steps as f32);
+                let p = seg.a + diff * t;
+                points.push(EdgePoint {
+                    pos: [p.x, p.y, p.z],
+                    dir: [dir.x, dir.y, dir.z],
+                    normal_a: [seg.normal_a.x, seg.normal_a.y, seg.normal_a.z],
+                    normal_b: seg.normal_b.map(|n| [n.x, n.y, n.z]),
+                    tag: seg.tag,
+                });
+            }
+            if points.len() >= config.max_points {
+                break;
+            }
+        }
+
+        Self { points }
+    }
+
+    /// Returns `true` if the model has no sampled edge points.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// Number of sampled 3D edge points.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+}

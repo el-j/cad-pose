@@ -1,0 +1,397 @@
+//! Real-time Huber-weighted SE(3) Edge-ICP pose refinement against live grayscale frames.
+
+use crate::camera::{PinholeIntrinsics, Pose6D};
+use crate::distance_transform::{DistanceFieldWorkspace, downsample_2x};
+use crate::edge_model::EdgeModel;
+use crate::error::PoseError;
+use nalgebra::{Matrix6, SVector, Vector6};
+
+/// Tuning parameters for [`refine_edge_icp_with_config`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IcpConfig {
+    /// Sobel gradient magnitude threshold (0..1020) for edge extraction. Default: `65`.
+    pub sobel_threshold: u32,
+    /// Huber robust loss transition threshold in pixels. Residuals above this are down-weighted
+    /// so hands, tools, and reflections cannot pull the pose off-target. Default: `3.0`.
+    pub huber_delta_px: f32,
+    /// Hard rejection distance in pixels (fine level). Default: `40.0`.
+    pub max_residual_px: f32,
+    /// Maximum Gauss–Newton / Levenberg–Marquardt iterations at the fine level. Default: `15`.
+    pub fine_iterations: usize,
+    /// Maximum iterations at the 2× downsampled coarse pyramid level (`0` disables pyramid).
+    /// Default: `15`.
+    pub coarse_iterations: usize,
+    /// Minimum number of valid projected edge points required to accept an update. Default: `12`.
+    pub min_inliers: usize,
+}
+
+impl Default for IcpConfig {
+    fn default() -> Self {
+        Self {
+            sobel_threshold: 65,
+            huber_delta_px: 3.0,
+            max_residual_px: 40.0,
+            fine_iterations: 15,
+            coarse_iterations: 15,
+            min_inliers: 12,
+        }
+    }
+}
+
+/// Output of [`refine_edge_icp`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefinedPose {
+    /// Refined object-to-camera 6DoF pose.
+    pub pose: Pose6D,
+    /// Mean edge distance residual (pixels) over inlier points at the fine level.
+    pub mean_residual_px: f32,
+    /// Fraction (`0.0..=1.0`) of visible projected points within `max_residual_px`.
+    pub inlier_ratio: f32,
+    /// Total number of inlier edge points used in the final iteration.
+    pub inliers: usize,
+    /// `true` if the solver converged cleanly with sufficient inliers.
+    pub converged: bool,
+}
+
+/// Reusable workspace holding pre-allocated buffers for zero-allocation per-frame Edge-ICP.
+#[derive(Debug, Clone)]
+pub struct AlignerWorkspace {
+    fine_dt: DistanceFieldWorkspace,
+    coarse_dt: DistanceFieldWorkspace,
+    half_gray: Vec<u8>,
+}
+
+impl AlignerWorkspace {
+    /// Pre-allocates all scratch buffers for images up to `width × height`.
+    #[must_use]
+    pub fn new(width: usize, height: usize) -> Self {
+        let hw = width / 2;
+        let hh = height / 2;
+        Self {
+            fine_dt: DistanceFieldWorkspace::new(width, height),
+            coarse_dt: DistanceFieldWorkspace::new(hw, hh),
+            half_gray: vec![0; hw * hh],
+        }
+    }
+}
+
+/// Refines an initial 6DoF pose against a single-channel 8-bit grayscale image using
+/// coarse-to-fine Huber-weighted SE(3) Edge-ICP with default [`IcpConfig`].
+pub fn refine_edge_icp(
+    model: &EdgeModel,
+    gray_image: &[u8],
+    width: usize,
+    height: usize,
+    intrinsics: &PinholeIntrinsics,
+    initial_pose: Pose6D,
+    workspace: &mut AlignerWorkspace,
+) -> Result<RefinedPose, PoseError> {
+    refine_edge_icp_with_config(
+        model,
+        gray_image,
+        width,
+        height,
+        intrinsics,
+        initial_pose,
+        &IcpConfig::default(),
+        workspace,
+    )
+}
+
+/// Refines an initial 6DoF pose using custom [`IcpConfig`].
+#[allow(clippy::too_many_arguments)]
+pub fn refine_edge_icp_with_config(
+    model: &EdgeModel,
+    gray_image: &[u8],
+    width: usize,
+    height: usize,
+    intrinsics: &PinholeIntrinsics,
+    initial_pose: Pose6D,
+    config: &IcpConfig,
+    workspace: &mut AlignerWorkspace,
+) -> Result<RefinedPose, PoseError> {
+    if model.is_empty() {
+        return Err(PoseError::EmptyEdgeModel);
+    }
+    let expected = width * height;
+    if gray_image.len() < expected {
+        return Err(PoseError::ImageSizeMismatch {
+            expected,
+            got: gray_image.len(),
+        });
+    }
+
+    let mut pose = initial_pose;
+
+    // Coarse 2x pyramid pass widens the capture basin for larger initial perturbations.
+    if config.coarse_iterations > 0 && width >= 64 && height >= 64 {
+        let (hw, hh) = downsample_2x(gray_image, width, height, &mut workspace.half_gray);
+        let coarse_edges = workspace.coarse_dt.compute_from_gray(
+            &workspace.half_gray[..hw * hh],
+            hw,
+            hh,
+            config.sobel_threshold,
+        );
+        if coarse_edges > 0 {
+            let coarse_k = intrinsics.scaled(hw as u32, hh as u32);
+            let _ = run_level(
+                model,
+                &workspace.coarse_dt,
+                &coarse_k,
+                &mut pose,
+                config.coarse_iterations,
+                config.huber_delta_px * 0.75,
+                config.max_residual_px * 0.75,
+                config.min_inliers,
+                false,
+            );
+        }
+    }
+
+    // Fine full-resolution pass for sub-millimeter precision.
+    let fine_edges =
+        workspace
+            .fine_dt
+            .compute_from_gray(gray_image, width, height, config.sobel_threshold);
+    if fine_edges == 0 {
+        return Err(PoseError::NoVisibleEdges);
+    }
+
+    let stats = run_level(
+        model,
+        &workspace.fine_dt,
+        intrinsics,
+        &mut pose,
+        config.fine_iterations,
+        config.huber_delta_px * 0.6,
+        config.max_residual_px,
+        config.min_inliers,
+        true,
+    )?;
+
+    Ok(RefinedPose {
+        pose,
+        mean_residual_px: stats.mean_residual_px,
+        inlier_ratio: stats.inlier_ratio,
+        inliers: stats.inliers,
+        converged: stats.inliers >= config.min_inliers
+            && stats.mean_residual_px < config.huber_delta_px * 2.0,
+    })
+}
+
+struct LevelStats {
+    mean_residual_px: f32,
+    inlier_ratio: f32,
+    inliers: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_level(
+    model: &EdgeModel,
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pose: &mut Pose6D,
+    max_iters: usize,
+    huber_delta: f32,
+    max_residual: f32,
+    min_inliers: usize,
+    use_cauchy: bool,
+) -> Result<LevelStats, PoseError> {
+    let mut lambda = 1e-2_f32;
+    let mut last_stats = LevelStats {
+        mean_residual_px: f32::INFINITY,
+        inlier_ratio: 0.0,
+        inliers: 0,
+    };
+
+    for _ in 0..max_iters {
+        let cam_obj = pose.camera_origin_in_object();
+        let mut h = Matrix6::<f32>::zeros();
+        let mut g = Vector6::<f32>::zeros();
+        let mut total_visible = 0usize;
+        let mut inliers = 0usize;
+        let mut sum_res = 0.0_f32;
+        let cur_cost = eval_robust_cost(
+            model,
+            dt,
+            intrinsics,
+            pose,
+            huber_delta,
+            max_residual,
+            use_cauchy,
+        );
+
+        for pt in &model.points {
+            if !pt.is_facing_camera(cam_obj) {
+                continue;
+            }
+            let pc = pose.transform_point(pt.pos);
+            if pc[2] <= 0.02 {
+                continue;
+            }
+            let Some(uv) = intrinsics.project(pc) else {
+                continue;
+            };
+            let Some((dist, du, dv)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
+                continue;
+            };
+            total_visible += 1;
+            if dist > max_residual {
+                continue;
+            }
+
+            // Skip flat stationary points in the distance field (exact ridge or zero-grad plateau).
+            let g_norm = (du * du + dv * dv).sqrt();
+            if g_norm < 1e-4 {
+                inliers += 1;
+                sum_res += dist;
+                continue;
+            }
+
+            // Soft orientation consistency: the DT gradient points perpendicular to the image edge.
+            // Down-weight matches where the projected CAD tangent aligns with the DT gradient.
+            let inv_z = 1.0 / pc[2];
+            let inv_z2 = inv_z * inv_z;
+            let x = pc[0];
+            let y = pc[1];
+
+            let dir_c = pose.transform_vector(pt.dir);
+            let tu = intrinsics.fx * (dir_c[0] * inv_z - x * dir_c[2] * inv_z2);
+            let tv = intrinsics.fy * (dir_c[1] * inv_z - y * dir_c[2] * inv_z2);
+            let t_norm = (tu * tu + tv * tv).sqrt();
+            let orient_w = if t_norm > 1e-4 {
+                let cos_align = ((du * tu + dv * tv) / (g_norm * t_norm)).abs();
+                (1.0 - 0.65 * cos_align).max(0.15)
+            } else {
+                1.0
+            };
+
+            let robust_w = if use_cauchy {
+                let r = dist / huber_delta;
+                1.0 / (1.0 + r * r)
+            } else if dist <= huber_delta {
+                1.0
+            } else {
+                huber_delta / dist
+            };
+            let w = robust_w * orient_w;
+
+            // Chain rule: J_d = du * J_u + dv * J_v (1x6).
+            let j_u = SVector::<f32, 6>::new(
+                -intrinsics.fx * x * y * inv_z2,
+                intrinsics.fx * (1.0 + x * x * inv_z2),
+                -intrinsics.fx * y * inv_z,
+                intrinsics.fx * inv_z,
+                0.0,
+                -intrinsics.fx * x * inv_z2,
+            );
+            let j_v = SVector::<f32, 6>::new(
+                -intrinsics.fy * (1.0 + y * y * inv_z2),
+                intrinsics.fy * x * y * inv_z2,
+                intrinsics.fy * x * inv_z,
+                0.0,
+                intrinsics.fy * inv_z,
+                -intrinsics.fy * y * inv_z2,
+            );
+            let j = j_u * du + j_v * dv;
+
+            h += (j * j.transpose()) * w;
+            g += j * (w * dist);
+            sum_res += dist;
+            inliers += 1;
+        }
+
+        if total_visible == 0 {
+            return Err(PoseError::NoVisibleEdges);
+        }
+
+        last_stats = LevelStats {
+            mean_residual_px: if inliers > 0 {
+                sum_res / (inliers as f32)
+            } else {
+                max_residual
+            },
+            inlier_ratio: (inliers as f32) / (total_visible as f32),
+            inliers,
+        };
+
+        if inliers < min_inliers {
+            break;
+        }
+
+        let mut damped = h;
+        for d in 0..6 {
+            damped[(d, d)] += lambda * h[(d, d)].max(1e-4) + 1e-5;
+        }
+        let Some(chol) = damped.cholesky() else {
+            lambda *= 10.0;
+            continue;
+        };
+        let step = -chol.solve(&g);
+        if step.norm() < 1e-5 {
+            break;
+        }
+
+        let candidate = pose.apply_left_twist(&step);
+        let cand_cost = eval_robust_cost(
+            model,
+            dt,
+            intrinsics,
+            &candidate,
+            huber_delta,
+            max_residual,
+            use_cauchy,
+        );
+        if cand_cost <= cur_cost {
+            *pose = candidate;
+            lambda = (lambda * 0.4).max(1e-5);
+        } else {
+            lambda = (lambda * 5.0).min(1e5);
+        }
+    }
+
+    Ok(last_stats)
+}
+
+#[inline]
+fn robust_cost(r: f32, delta: f32, use_cauchy: bool) -> f32 {
+    if use_cauchy {
+        let q = r / delta;
+        0.5 * delta * delta * (1.0 + q * q).ln()
+    } else if r <= delta {
+        0.5 * r * r
+    } else {
+        delta * (r - 0.5 * delta)
+    }
+}
+
+fn eval_robust_cost(
+    model: &EdgeModel,
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pose: &Pose6D,
+    huber_delta: f32,
+    max_residual: f32,
+    use_cauchy: bool,
+) -> f32 {
+    let cam_obj = pose.camera_origin_in_object();
+    let mut cost = 0.0_f32;
+    for pt in &model.points {
+        if !pt.is_facing_camera(cam_obj) {
+            continue;
+        }
+        let pc = pose.transform_point(pt.pos);
+        if pc[2] <= 0.02 {
+            continue;
+        }
+        let Some(uv) = intrinsics.project(pc) else {
+            continue;
+        };
+        let Some((dist, _, _)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
+            continue;
+        };
+        let clamped = dist.min(max_residual);
+        cost += robust_cost(clamped, huber_delta, use_cauchy);
+    }
+    cost
+}

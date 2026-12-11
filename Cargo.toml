@@ -1,0 +1,33 @@
+[package]
+name = "cad-pose"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust 3D CAD model-based 6DoF pose tracking: EPnP, O(N) Distance Transform, and Huber-weighted SE(3) Edge-ICP with zero C/C++ dependencies"
+repository = "https://github.com/el-j/cad-pose"
+documentation = "https://docs.rs/cad-pose"
+readme = "README.md"
+keywords = ["ar", "computer-vision", "pnp", "icp", "pose-estimation"]
+categories = ["computer-vision", "graphics", "mathematics", "robotics"]
+
+[features]
+default = ["glam"]
+glam = ["dep:glam"]
+serde = ["dep:serde", "nalgebra/serde-serialize"]
+
+[dependencies]
+nalgebra = "0.33"
+thiserror = "2"
+glam = { version = "0.34", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

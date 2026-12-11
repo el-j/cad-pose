@@ -1,0 +1,29 @@
+//! Pure-Rust 3D CAD model-based 6DoF pose tracking.
+//!
+//! `cad-pose` aligns known 3D triangle meshes to live grayscale camera frames with zero C/C++
+//! dependencies and `#![forbid(unsafe_code)]`:
+//!
+//! 1. Extract sharp crease and boundary edges once on load with [`EdgeModel::from_triangles`].
+//! 2. Initialize a coarse 6DoF pose via [`solve_pnp`], [`solve_pnp_ransac`], or [`solve_planar_quad`].
+//! 3. Refine the pose in real time against live grayscale frames with [`refine_edge_icp`] using
+//!    zero-allocation Sobel edge detection, an $O(N)$ Felzenszwalb Euclidean Distance Transform,
+//!    and Huber-weighted $\mathrm{SE}(3)$ Gauss–Newton / Levenberg–Marquardt optimization.
+//! 4. Smooth frame-to-frame output with [`PoseSmoother`].
+
+pub mod camera;
+pub mod distance_transform;
+pub mod edge_model;
+pub mod error;
+pub mod filter;
+pub mod icp;
+pub mod pnp;
+
+pub use camera::{PinholeIntrinsics, Pose6D};
+pub use distance_transform::DistanceFieldWorkspace;
+pub use edge_model::{EdgeConfig, EdgeModel, EdgePoint, TaggedSubmesh};
+pub use error::PoseError;
+pub use filter::PoseSmoother;
+pub use icp::{
+    AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp, refine_edge_icp_with_config,
+};
+pub use pnp::{PnpSolution, RansacConfig, solve_planar_quad, solve_pnp, solve_pnp_ransac};
