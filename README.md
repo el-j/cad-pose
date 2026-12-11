@@ -14,26 +14,35 @@
 - **Huber/Cauchy-Weighted $\mathrm{SE}(3)$ Edge-ICP (`refine_edge_icp`):** Coarse-to-fine analytical Lie-algebra Gauss–Newton / Levenberg–Marquardt refinement that naturally rejects partial occlusions (hands, tools, reflections) in a few milliseconds with zero per-frame heap allocations.
 - **Adaptive $\mathrm{SE}(3)$ Pose Smoother (`PoseSmoother`):** Smooths 6DoF poses (`SLERP` + `LERP`) without noticeable lag.
 
-## Quick Example
+## Quick Example (ARCore-Style Session API)
 
 ```rust
-use cad_pose::{
-    AlignerWorkspace, EdgeConfig, EdgeModel, PinholeIntrinsics, Pose6D, refine_edge_icp,
-};
+use cad_pose::{ArSession, EdgeConfig, EdgeModel, SessionConfig, TrackingState};
 
-let model = EdgeModel::from_triangles(&vertices, &indices, EdgeConfig::default());
-let mut workspace = AlignerWorkspace::new(640, 360);
+let mut session = ArSession::new(SessionConfig {
+    enable_quad_detection: true,
+    ..SessionConfig::default()
+});
+session.set_cad_model(EdgeModel::from_triangles(&vertices, &indices, EdgeConfig::default()));
+session.resume();
 
-let refined = refine_edge_icp(
-    &model,
-    &gray_frame,
-    640,
-    360,
-    &intrinsics,
-    initial_pose,
-    &mut workspace,
-)?;
+// Inside your camera / render loop:
+session.push_imu(imu_sample);
+let frame = session.update(&gray_frame, width, height, timestamp_ns, &intrinsics);
+
+if frame.camera().tracking_state() == TrackingState::Tracking {
+    let view = frame.camera().view_matrix();
+    let proj = frame.camera().projection_matrix(0.05, 50.0);
+    for hit in frame.hit_test(screen_x, screen_y) {
+        let anchor_id = session.create_anchor(hit.hit_pose);
+        // render 3D overlays anchored in world space...
+    }
+}
 ```
+
+### Low-Level Building Blocks
+
+All primitives (`solve_pnp`, `solve_pnp_ransac`, `solve_planar_quad`, `detect_and_solve_quads`, `VisualInertialTracker`, `refine_edge_icp`, `PoseSmoother`) are also exported directly for custom CV and robotics pipelines.
 
 ## Coordinate System
 

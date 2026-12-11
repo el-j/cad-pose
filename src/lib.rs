@@ -18,6 +18,7 @@ pub mod filter;
 pub mod icp;
 pub mod pnp;
 pub mod quad;
+pub mod session;
 pub mod vio;
 
 pub use camera::{PinholeIntrinsics, Pose6D};
@@ -30,4 +31,8 @@ pub use icp::{
 };
 pub use pnp::{PnpSolution, RansacConfig, solve_planar_quad, solve_pnp, solve_pnp_ransac};
 pub use quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads, detect_quads};
+pub use session::{
+    Anchor, AnchorId, ArCamera, ArFrame, ArSession, HitResult, SessionConfig, TrackableKind,
+    TrackingFailureReason, TrackingState,
+};
 pub use vio::{ImuAttitudeTracker, ImuSample, VioConfig, VioUpdate, VisualInertialTracker};
