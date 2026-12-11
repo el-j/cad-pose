@@ -51,6 +51,8 @@ All primitives (`solve_pnp`, `solve_pnp_ransac`, `solve_planar_quad`, `detect_an
 - `Pose6D` transforms points from **object space** into **camera optical space**: $p_{\text{cam}} = R \cdot p_{\text{obj}} + t$.
 - Units are unit-agnostic (typically **meters**).
 
-## License
+## License & Attribution
 
-Dual-licensed under **MIT** or **Apache-2.0**.
+Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
+
+Per Section 4(d) of Apache-2.0, distributions and derivative works must retain the attribution in [NOTICE](NOTICE) (crediting `cad-pose` / Repair Garage 3D).

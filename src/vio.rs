@@ -100,6 +100,13 @@ impl ImuAttitudeTracker {
         dq
     }
 
+    /// Returns the estimated upward gravity direction expressed in the current camera optical frame.
+    #[must_use]
+    pub fn up_in_camera(&self) -> [f32; 3] {
+        let up = self.orientation.inverse() * Vector3::new(0.0, -1.0, 0.0);
+        [up.x, up.y, up.z]
+    }
+
     /// Predicts an updated `Pose6D` (`object -> camera`) by applying the inverse IMU camera
     /// rotation delta around the camera origin.
     #[must_use]
@@ -209,6 +216,18 @@ impl VisualInertialTracker {
     #[must_use]
     pub fn predict_current_pose(&self) -> Pose6D {
         self.imu.predict_pose(self.pose)
+    }
+
+    /// Currently tracked 2D KLT feature coordinates in the latest camera frame.
+    #[must_use]
+    pub fn tracked_features_2d(&self) -> &[[f32; 2]] {
+        &self.features
+    }
+
+    /// Estimated upward direction (opposite gravity) in the current camera optical frame.
+    #[must_use]
+    pub fn up_in_camera(&self) -> [f32; 3] {
+        self.imu.up_in_camera()
     }
 
     /// Processes a new grayscale camera frame (`width × height`) together with accumulated IMU

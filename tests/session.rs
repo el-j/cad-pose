@@ -83,11 +83,18 @@ fn ar_session_lifecycle_quad_autolock_anchors_and_hit_test() {
     assert_eq!(hits[0].trackable, TrackableKind::FiducialQuad);
     assert!((hits[0].distance - 0.45).abs() < 0.05);
 
-    // 5. Create & remove an Anchor.
+    // 5. Verify LightEstimate, PointCloud, and DetectedPlane (full ARCore parity).
+    let light = frame.light_estimate();
+    assert_eq!(light.state, cad_pose::LightEstimateState::Valid);
+    assert!(light.pixel_intensity > 0.5 && light.ambient_scale >= 1.0);
+    assert!(!frame.point_cloud().points.is_empty());
+
+    // 6. Create & remove an Anchor.
     let aid = session.create_anchor(hits[0].hit_pose);
     let f2 = session.update(&img, w, h, 68_000_000, &k);
     assert_eq!(f2.anchors().len(), 1);
     assert_eq!(f2.anchors()[0].id, aid);
     assert_eq!(f2.anchors()[0].tracking_state, TrackingState::Tracking);
+    assert!(!f2.detected_planes().is_empty());
     assert!(session.remove_anchor(aid));
 }

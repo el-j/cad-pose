@@ -61,6 +61,8 @@ pub struct SessionConfig {
     pub quad_size_xy: [f32; 2],
     /// Smooth final camera poses via [`PoseSmoother`]. Default: `true`.
     pub smooth_pose: bool,
+    /// Enable RANSAC 3D plane detection on the sparse point cloud. Default: `true`.
+    pub enable_plane_detection: bool,
     /// Edge-ICP solver parameters.
     pub icp: IcpConfig,
     /// 6DoF VIO parameters.
@@ -77,6 +79,7 @@ impl Default for SessionConfig {
             enable_quad_detection: false,
             quad_size_xy: [0.08, 0.08],
             smooth_pose: true,
+            enable_plane_detection: true,
             icp: IcpConfig::default(),
             vio: VioConfig::default(),
             quad: QuadDetectorConfig::default(),
@@ -101,11 +104,89 @@ pub struct Anchor {
     pub tracking_state: TrackingState,
 }
 
+/// Validity state of a [`LightEstimate`], mirroring ARCore's `LightEstimate.State`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum LightEstimateState {
+    /// Estimate is valid for the current frame.
+    Valid,
+    /// Estimate is not yet available (e.g., session paused or invalid image).
+    NotValid,
+}
+
+/// Real-time ambient scene lighting estimate derived from the camera luminance plane, mirroring
+/// ARCore's `LightEstimate`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct LightEstimate {
+    /// Validity of this estimate.
+    pub state: LightEstimateState,
+    /// Average normalized pixel intensity in `0.0..=1.0` (`0.5` ≈ neutral shop lighting).
+    pub pixel_intensity: f32,
+    /// Recommended ambient light multiplier (`0.35..=1.6`) for matching 3D overlay brightness.
+    pub ambient_scale: f32,
+}
+
+impl Default for LightEstimate {
+    fn default() -> Self {
+        Self {
+            state: LightEstimateState::NotValid,
+            pixel_intensity: 0.5,
+            ambient_scale: 1.0,
+        }
+    }
+}
+
+/// Sparse 3D feature point cloud in object/world space, mirroring ARCore's `PointCloud`.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PointCloud {
+    /// 3D feature coordinates `[x, y, z]` in object/world units.
+    pub points: Vec<[f32; 3]>,
+    /// Per-point tracking confidence in `0.0..=1.0`.
+    pub confidences: Vec<f32>,
+    /// Capture timestamp in nanoseconds.
+    pub timestamp_ns: u64,
+}
+
+/// Orientation classification of a [`DetectedPlane`], mirroring ARCore's `Plane.Type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PlaneType {
+    /// Horizontal surface facing upward (e.g., garage floor, workbench, hood).
+    HorizontalUpwardFacing,
+    /// Horizontal surface facing downward (e.g., underbody, lift ceiling).
+    HorizontalDownwardFacing,
+    /// Vertical surface (e.g., fender, door panel, wall).
+    Vertical,
+}
+
+/// A planar surface fitted via RANSAC to the session's sparse 3D point cloud, mirroring ARCore's
+/// `Plane`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DetectedPlane {
+    /// Stable plane identifier.
+    pub id: u64,
+    /// Horizontal or vertical orientation relative to gravity.
+    pub plane_type: PlaneType,
+    /// Center pose of the plane in object/world coordinates.
+    pub center_pose: Pose6D,
+    /// Unit surface normal in object/world coordinates.
+    pub normal: [f32; 3],
+    /// Approximate width along the plane's local X axis.
+    pub extent_x: f32,
+    /// Approximate depth along the plane's local Z axis.
+    pub extent_z: f32,
+}
+
 /// What kind of trackable geometry a [`HitResult`] intersected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackableKind {
     /// Intersected a detected planar fiducial quad.
     FiducialQuad,
+    /// Intersected a RANSAC-detected horizontal or vertical [`DetectedPlane`].
+    Plane,
     /// Intersected near the tracked 3D CAD [`EdgeModel`].
     CadModel,
     /// Intersected the estimated reference depth plane.
@@ -210,6 +291,9 @@ impl ArCamera {
 pub struct ArFrame {
     timestamp_ns: u64,
     camera: ArCamera,
+    light_estimate: LightEstimate,
+    point_cloud: PointCloud,
+    detected_planes: Vec<DetectedPlane>,
     anchors: Vec<Anchor>,
     detected_quads: Vec<DetectedQuad>,
     icp_result: Option<RefinedPose>,
@@ -228,6 +312,24 @@ impl ArFrame {
     #[must_use]
     pub const fn camera(&self) -> &ArCamera {
         &self.camera
+    }
+
+    /// Ambient scene lighting estimate for matching 3D overlay brightness (ARCore `getLightEstimate`).
+    #[must_use]
+    pub const fn light_estimate(&self) -> LightEstimate {
+        self.light_estimate
+    }
+
+    /// Sparse 3D feature point cloud for this frame (ARCore `acquirePointCloud`).
+    #[must_use]
+    pub const fn point_cloud(&self) -> &PointCloud {
+        &self.point_cloud
+    }
+
+    /// Planar surfaces detected in this frame (ARCore `getUpdatedTrackables(Plane)`).
+    #[must_use]
+    pub fn detected_planes(&self) -> &[DetectedPlane] {
+        &self.detected_planes
     }
 
     /// All active anchors attached to the session.
@@ -282,6 +384,27 @@ impl ArFrame {
                         distance: t,
                         trackable: TrackableKind::FiducialQuad,
                     });
+                }
+            }
+        }
+
+        // 1b. Intersect detected RANSAC planes.
+        for pl in &self.detected_planes {
+            let n = Vector3::from(pl.normal);
+            let denom = ray_dir_obj.dot(&n);
+            if denom.abs() > 1e-5 {
+                let c = pl.center_pose.translation;
+                let t = (c - ray_origin_obj).dot(&n) / denom;
+                if t > 0.02 {
+                    let hit_obj = ray_origin_obj + ray_dir_obj * t;
+                    let radius = pl.extent_x.hypot(pl.extent_z) * 0.6 + 0.05;
+                    if (hit_obj - c).norm() <= radius {
+                        hits.push(HitResult {
+                            hit_pose: Pose6D::from_parts(pl.center_pose.rotation, hit_obj),
+                            distance: t,
+                            trackable: TrackableKind::Plane,
+                        });
+                    }
                 }
             }
         }
@@ -474,13 +597,22 @@ impl ArSession {
         self.last_intrinsics = *intrinsics;
 
         if !self.running {
-            return self.make_frame(timestamp_ns, Vec::new(), None, None);
+            return self.make_frame(
+                timestamp_ns,
+                LightEstimate::default(),
+                Vec::new(),
+                None,
+                None,
+            );
         }
 
-        // 1. Lighting sanity check (strided mean luma).
-        if is_too_dark(gray, width, height) {
+        // 1. Lighting estimation & darkness check (strided mean luma).
+        let light_estimate = estimate_lighting(gray, width, height);
+        if light_estimate.state != LightEstimateState::Valid
+            || light_estimate.pixel_intensity < 0.04
+        {
             self.failure_reason = TrackingFailureReason::InsufficientLight;
-            return self.make_frame(timestamp_ns, Vec::new(), None, None);
+            return self.make_frame(timestamp_ns, light_estimate, Vec::new(), None, None);
         }
 
         // 2. Optional fiducial quad auto-detection for instant cold-start lock.
@@ -504,7 +636,7 @@ impl ArSession {
 
         if !self.locked {
             self.failure_reason = TrackingFailureReason::BadState;
-            return self.make_frame(timestamp_ns, detected_quads, None, None);
+            return self.make_frame(timestamp_ns, light_estimate, detected_quads, None, None);
         }
 
         // 3. 6DoF KLT + IMU VIO frame update.
@@ -556,12 +688,19 @@ impl ArSession {
             self.failure_reason = TrackingFailureReason::None;
         }
 
-        self.make_frame(timestamp_ns, detected_quads, icp_result, vio_update)
+        self.make_frame(
+            timestamp_ns,
+            light_estimate,
+            detected_quads,
+            icp_result,
+            vio_update,
+        )
     }
 
     fn make_frame(
         &mut self,
         timestamp_ns: u64,
+        light_estimate: LightEstimate,
         detected_quads: Vec<DetectedQuad>,
         icp_result: Option<RefinedPose>,
         vio_update: Option<VioUpdate>,
@@ -575,6 +714,22 @@ impl ArSession {
         for a in &mut self.anchors {
             a.tracking_state = state;
         }
+        let point_cloud = if state == TrackingState::Tracking {
+            self.build_point_cloud(timestamp_ns, &detected_quads)
+        } else {
+            PointCloud {
+                timestamp_ns,
+                ..Default::default()
+            }
+        };
+        let detected_planes =
+            if state == TrackingState::Tracking && self.config.enable_plane_detection {
+                let up_cam = Vector3::from(self.vio.up_in_camera());
+                let up_obj = (self.pose.rotation.inverse() * up_cam).normalize();
+                detect_planes_ransac(&point_cloud.points, up_obj)
+            } else {
+                Vec::new()
+            };
         ArFrame {
             timestamp_ns,
             camera: ArCamera {
@@ -583,6 +738,9 @@ impl ArSession {
                 tracking_state: state,
                 failure_reason: self.failure_reason,
             },
+            light_estimate,
+            point_cloud,
+            detected_planes,
             anchors: self.anchors.clone(),
             detected_quads,
             icp_result,
@@ -590,12 +748,50 @@ impl ArSession {
             cad_center: self.cad_center,
         }
     }
+
+    fn build_point_cloud(&self, timestamp_ns: u64, quads: &[DetectedQuad]) -> PointCloud {
+        let mut points = Vec::new();
+        let mut confidences = Vec::new();
+        let cam_to_obj = self.pose.inverse();
+        let z_ref = self.pose.translation.z.abs().max(0.2);
+
+        for &uv in self.vio.tracked_features_2d() {
+            let ray = self.last_intrinsics.unproject(uv);
+            let p_cam = [ray[0] * z_ref, ray[1] * z_ref, z_ref];
+            points.push(cam_to_obj.transform_point(p_cam));
+            confidences.push(0.8);
+        }
+        // Sample planar points on any detected fiducial quad so plane detection locks immediately.
+        let hx = self.config.quad_size_xy[0] * 0.5;
+        let hy = self.config.quad_size_xy[1] * 0.5;
+        for q in quads {
+            for &sy in &[-1.0_f32, 0.0, 1.0] {
+                for &sx in &[-1.0_f32, 0.0, 1.0] {
+                    let p_cam = q.pose.transform_point([sx * hx, sy * hy, 0.0]);
+                    points.push(cam_to_obj.transform_point(p_cam));
+                    confidences.push(0.95);
+                }
+            }
+        }
+        if let Some(model) = &self.cad_model {
+            let step = (model.points.len() / 64).max(1);
+            for pt in model.points.iter().step_by(step) {
+                points.push(pt.pos);
+                confidences.push(1.0);
+            }
+        }
+        PointCloud {
+            points,
+            confidences,
+            timestamp_ns,
+        }
+    }
 }
 
-fn is_too_dark(gray: &[u8], width: usize, height: usize) -> bool {
+fn estimate_lighting(gray: &[u8], width: usize, height: usize) -> LightEstimate {
     let n = width.saturating_mul(height);
     if n == 0 || gray.len() < n {
-        return true;
+        return LightEstimate::default();
     }
     let step = (n / 256).max(1);
     let mut sum = 0u64;
@@ -606,5 +802,112 @@ fn is_too_dark(gray: &[u8], width: usize, height: usize) -> bool {
         count += 1;
         i += step;
     }
-    (sum / count.max(1)) < 10
+    let mean = (sum as f32) / ((count.max(1) as f32) * 255.0);
+    let ambient_scale = (mean * 2.0).clamp(0.35, 1.6);
+    LightEstimate {
+        state: LightEstimateState::Valid,
+        pixel_intensity: mean,
+        ambient_scale,
+    }
+}
+
+/// Fits the dominant 3D plane from `points` via deterministic RANSAC and classifies it relative
+/// to `up_obj` (horizontal upward/downward vs. vertical).
+fn detect_planes_ransac(points: &[[f32; 3]], up_obj: Vector3<f32>) -> Vec<DetectedPlane> {
+    let n = points.len();
+    if n < 8 {
+        return Vec::new();
+    }
+    let thresh = 0.015_f32;
+    let mut best_inliers: Vec<usize> = Vec::new();
+    let mut best_normal = Vector3::new(0.0, 1.0, 0.0);
+
+    let mut seed: u64 = 0xA11C_E000_5EED_1234;
+    let mut next_idx = |m: usize| -> usize {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as usize) % m
+    };
+
+    for _ in 0..24 {
+        let i0 = next_idx(n);
+        let i1 = next_idx(n);
+        let i2 = next_idx(n);
+        if i0 == i1 || i1 == i2 || i0 == i2 {
+            continue;
+        }
+        let p0 = Vector3::from(points[i0]);
+        let p1 = Vector3::from(points[i1]);
+        let p2 = Vector3::from(points[i2]);
+        let cross = (p1 - p0).cross(&(p2 - p0));
+        let len = cross.norm();
+        if len < 1e-5 {
+            continue;
+        }
+        let normal = cross / len;
+        let d = -normal.dot(&p0);
+
+        let mut inliers = Vec::new();
+        for (idx, &pt) in points.iter().enumerate() {
+            let dist = (normal.dot(&Vector3::from(pt)) + d).abs();
+            if dist <= thresh {
+                inliers.push(idx);
+            }
+        }
+        if inliers.len() > best_inliers.len() {
+            best_inliers = inliers;
+            best_normal = normal;
+        }
+    }
+
+    if best_inliers.len() < 6 {
+        return Vec::new();
+    }
+
+    let mut center = Vector3::zeros();
+    for &i in &best_inliers {
+        center += Vector3::from(points[i]);
+    }
+    center /= best_inliers.len() as f32;
+
+    let dot_up = best_normal.dot(&up_obj);
+    let plane_type = if dot_up > 0.75 {
+        PlaneType::HorizontalUpwardFacing
+    } else if dot_up < -0.75 {
+        PlaneType::HorizontalDownwardFacing
+    } else {
+        PlaneType::Vertical
+    };
+
+    let ref_axis = if best_normal.x.abs() < 0.9 {
+        Vector3::x()
+    } else {
+        Vector3::y()
+    };
+    let tx = best_normal.cross(&ref_axis).normalize();
+    let tz = best_normal.cross(&tx).normalize();
+    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &i in &best_inliers {
+        let rel = Vector3::from(points[i]) - center;
+        let px = rel.dot(&tx);
+        let pz = rel.dot(&tz);
+        min_x = min_x.min(px);
+        max_x = max_x.max(px);
+        min_z = min_z.min(pz);
+        max_z = max_z.max(pz);
+    }
+
+    let rot = nalgebra::UnitQuaternion::rotation_between(&Vector3::y(), &best_normal)
+        .unwrap_or_else(nalgebra::UnitQuaternion::identity);
+
+    vec![DetectedPlane {
+        id: 1,
+        plane_type,
+        center_pose: Pose6D::from_parts(rot, center),
+        normal: [best_normal.x, best_normal.y, best_normal.z],
+        extent_x: (max_x - min_x).max(0.05),
+        extent_z: (max_z - min_z).max(0.05),
+    }]
 }
