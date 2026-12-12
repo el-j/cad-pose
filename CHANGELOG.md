@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `FitQuality`, `MarkerlessAcceptance`, and `PoseGate` for a documented markerless acceptance
+  recipe covering correspondence quality, depth, reprojection error, and temporal stability
+  (#19).
+- `ArSession::lock_from_solution` commits an already-gated pose and its intrinsics without
+  running PnP a second time (#18).
+- `RefinedPose::initial_robust_cost`, `final_robust_cost`, `improved()`, and
+  `relative_improvement()` so consumers can verify that Edge-ICP actually helped (#17).
 - `RansacConfig::min_inliers`, returning `PoseError::InsufficientInliers` when no trustworthy
   consensus is found, plus adaptive RANSAC iteration stopping (#13).
 - `PinholeIntrinsics::is_valid`, `VioConfig::min_tracked_features`, duplicate-keypoint and
@@ -16,7 +23,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- Updated the native Android and Linux demos to v0.2 fit-quality reporting and added a runnable
+- Raised the crate and native-demo MSRV to Rust 1.100.1 and upgraded direct dependencies to
+  `nalgebra 0.35`, `criterion 0.8.2`, `proptest 1.12`, and `jni 0.22.4`.
+- Updated the Android demo to the latest stable Android Gradle Plugin, Gradle, AndroidX,
+  and CameraX toolchain.
+- Dependabot now groups Cargo, Gradle, nested demo, and GitHub Actions updates into reviewable
+  batches instead of opening one PR per dependency.
+- **Breaking:** `ArSession::lock_from_object_detection` now returns `MarkerlessSolution`,
+  preserving correspondence and fit-quality diagnostics. Existing callers can use
+  `.pnp.pose`/`.pnp.rmse_px` instead of the old top-level `PnpSolution` fields.
+- Updated the native Android and Linux demos to v0.3 fit-quality reporting and added a runnable
   markerless detector-to-CAD example using `solve_markerless_pose_detailed`.
 - Android and Linux demos now consume `cad-pose` through local `path` dependencies and thus test
   the checked-out source instead of the latest crates.io release.
@@ -26,6 +42,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Edge-ICP now preserves a monotonic full-resolution robust objective: coarse results that worsen
+  the fine-level cost are discarded, and no level returns a worse pose (#17).
+- `ArSession::lock_from_solution` rejects non-finite poses and invalid intrinsics atomically,
+  while `lock_pose` continues to leave intrinsics unchanged by design (#18).
 - Reject conflicting duplicate CAD model keypoint IDs before markerless pose fitting (#16).
 - Bounded `EdgeConfig` point generation and sanitize NaN angles and invalid sample spacing (#14).
 - Widened distance-field nearest-edge coordinates to `u32`; invalid camera intrinsics no longer

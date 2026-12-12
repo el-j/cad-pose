@@ -3,7 +3,8 @@
 //! Run with: `cargo run --release --example markerless_pose`
 
 use cad_pose::{
-    DetectedKeypoint, MarkerlessConfig, ModelKeypoint, ObjectDetection, PinholeIntrinsics, Pose6D,
+    ArSession, DetectedKeypoint, MarkerlessAcceptance, MarkerlessConfig, ModelKeypoint,
+    ObjectDetection, PinholeIntrinsics, Pose6D, PoseGate, PoseGateConfig, SessionConfig,
     solve_markerless_pose_detailed,
 };
 use nalgebra::{UnitQuaternion, Vector3};
@@ -95,5 +96,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         solution.inlier_fraction() * 100.0,
         solution.pnp.rmse_px
     );
+    let acceptance = MarkerlessAcceptance::default();
+    let quality = solution.quality();
+    println!(
+        "quality: score {:.3}, max reprojection {:.3} px, min depth {:.3} m, accepted = {}",
+        quality.score(acceptance),
+        quality.max_reprojection_px,
+        quality.min_depth_m,
+        acceptance.accepts(&quality)
+    );
+
+    let mut gate = PoseGate::new(PoseGateConfig::default());
+    let stable = (0..3).any(|_| gate.update(solution.pnp.pose));
+    let mut session = ArSession::new(SessionConfig::default());
+    if acceptance.accepts(&quality) && stable {
+        session.lock_from_solution(solution.pnp.pose, &intrinsics)?;
+        println!(
+            "accepted pose locked once with calibrated intrinsics: {}/{} stable frames",
+            gate.stable_frames(),
+            PoseGateConfig::default().required_stable_frames
+        );
+    }
     Ok(())
 }

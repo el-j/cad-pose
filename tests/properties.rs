@@ -48,14 +48,8 @@ proptest! {
         pixel_values in prop::collection::vec(-2_000.0f32..2_000.0, 8 * 2),
         seed in any::<u64>(),
     ) {
-        let points: Vec<[f32; 3]> = point_values
-            .chunks_exact(3)
-            .map(|values| [values[0], values[1], values[2]])
-            .collect();
-        let pixels: Vec<[f32; 2]> = pixel_values
-            .chunks_exact(2)
-            .map(|values| [values[0], values[1]])
-            .collect();
+        let points: Vec<[f32; 3]> = point_values.as_chunks::<3>().0.to_vec();
+        let pixels: Vec<[f32; 2]> = pixel_values.as_chunks::<2>().0.to_vec();
         let camera = PinholeIntrinsics::new(500.0, 500.0, 320.0, 240.0, 640, 480);
         let result = solve_pnp_ransac(
             &points,

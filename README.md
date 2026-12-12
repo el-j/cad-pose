@@ -27,7 +27,7 @@ Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no
 cargo add cad-pose
 ```
 
-The minimum supported Rust version is **1.85**.
+The minimum supported Rust version is **1.100.1**.
 
 ## Quick start
 
@@ -85,7 +85,7 @@ detector keypoints for the exact CAD object:
    per detected instance.
 3. Map each detector keypoint ID to the corresponding 3D [`ModelKeypoint`](https://docs.rs/cad-pose/latest/cad_pose/struct.ModelKeypoint.html).
 4. Pass the decoded [`ObjectDetection`](https://docs.rs/cad-pose/latest/cad_pose/struct.ObjectDetection.html)
-   to `ArSession::lock_from_object_detection`.
+   to `ArSession::lock_from_object_detection`, or solve and gate the detailed result first.
 5. `cad-pose` solves robust PnP and continues with its existing Edge-ICP/VIO tracking.
 
 Use `solve_markerless_pose_detailed` when the application also needs fit-quality diagnostics:
@@ -102,6 +102,25 @@ Google Video Intelligence can provide 2D labels and boxes over cloud video, incl
 streaming mode, but it is a cloud service and does not provide CAD-instance 6DoF pose. It can
 therefore be an external detector adapter, not the on-device tracking implementation used by this
 crate.
+
+For production markerless initialization, gate `MarkerlessSolution::quality()` with
+`MarkerlessAcceptance`, feed the pose through `PoseGate` for temporal stability, and commit the
+exact accepted result with `ArSession::lock_from_solution`. This avoids solving twice and ensures
+the session uses the camera intrinsics that produced the accepted pose.
+
+```rust,ignore
+let solution = cad_pose::solve_markerless_pose_detailed(
+    &detection,
+    &model_keypoints,
+    &intrinsics,
+    cad_pose::MarkerlessConfig::default(),
+)?;
+if cad_pose::MarkerlessAcceptance::default().accepts(&solution.quality())
+    && pose_gate.update(solution.pnp.pose)
+{
+    session.lock_from_solution(solution.pnp.pose, &intrinsics)?;
+}
+```
 
 ## Native AR demo apps
 

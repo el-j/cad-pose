@@ -229,6 +229,37 @@ fn edge_icp_converges_from_25mm_8deg_perturbation() {
     );
     let gray = render_shaded_mesh(&verts, &tris, &gt, &intrinsics);
 
+    // A markerless PnP lock can already be accurate. ICP must not use coarse-to-fine refinement
+    // to make that pose worse while still reporting convergence.
+    let near_rot = UnitQuaternion::from_scaled_axis(
+        Vector3::new(0.4, 0.7, -0.5).normalize() * 0.12_f32.to_radians(),
+    );
+    let near = Pose6D::from_parts(
+        near_rot * gt.rotation,
+        gt.translation + Vector3::new(0.002, -0.0015, 0.0014),
+    );
+    let mut near_workspace = AlignerWorkspace::new(480, 270);
+    let near_refined = refine_edge_icp(
+        &model,
+        &gray,
+        480,
+        270,
+        &intrinsics,
+        near,
+        &mut near_workspace,
+    )
+    .unwrap();
+    assert!(
+        near_refined.final_robust_cost <= near_refined.initial_robust_cost,
+        "ICP increased robust cost: {near_refined:?}"
+    );
+    assert!(
+        near_refined.pose.translation_error(&gt) <= near.translation_error(&gt) + 5.0e-4,
+        "near pose degraded from {:.2} mm to {:.2} mm",
+        near.translation_error(&gt) * 1000.0,
+        near_refined.pose.translation_error(&gt) * 1000.0
+    );
+
     // Perturb by exactly 25 mm translation and 8 degrees rotation.
     let trans_dir = Vector3::new(1.0, -1.0, 0.8).normalize();
     let pert_rot = UnitQuaternion::from_scaled_axis(

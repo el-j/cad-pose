@@ -100,6 +100,14 @@ impl Default for RansacConfig {
     }
 }
 
+pub(crate) fn effective_reprojection_threshold(config: RansacConfig) -> f32 {
+    if config.reprojection_threshold_px.is_finite() && config.reprojection_threshold_px > 0.0 {
+        config.reprojection_threshold_px
+    } else {
+        RansacConfig::default().reprojection_threshold_px
+    }
+}
+
 /// Solves 6DoF object-to-camera pose from `N >= 4` 2D–3D correspondences using
 /// DLT/Homography initialization followed by Levenberg–Marquardt reprojection refinement.
 ///
@@ -133,10 +141,10 @@ pub fn solve_pnp(
     if let Some(p) = init_planar_pnp(points_3d, points_2d, intrinsics) {
         candidates.push(p);
     }
-    if points_3d.len() >= 6 {
-        if let Some(p) = init_dlt_pnp(points_3d, points_2d, intrinsics) {
-            candidates.push(p);
-        }
+    if points_3d.len() >= 6
+        && let Some(p) = init_dlt_pnp(points_3d, points_2d, intrinsics)
+    {
+        candidates.push(p);
     }
     if candidates.is_empty() {
         // Fallback: centroid-aligned front-facing seed for LM.
@@ -154,14 +162,14 @@ pub fn solve_pnp(
     let mut best: Option<PnpSolution> = None;
     for init in candidates {
         let refined = refine_pnp_lm(points_3d, points_2d, intrinsics, init, 30);
-        if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &refined) {
-            if best.is_none_or(|b| rmse < b.rmse_px) {
-                best = Some(PnpSolution {
-                    pose: refined,
-                    rmse_px: rmse,
-                    inliers: points_3d.len(),
-                });
-            }
+        if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &refined)
+            && best.is_none_or(|b| rmse < b.rmse_px)
+        {
+            best = Some(PnpSolution {
+                pose: refined,
+                rmse_px: rmse,
+                inliers: points_3d.len(),
+            });
         }
     }
 
@@ -195,12 +203,7 @@ pub fn solve_pnp_ransac(
         return solve_pnp(points_3d, points_2d, intrinsics);
     }
 
-    let reprojection_threshold_px =
-        if config.reprojection_threshold_px.is_finite() && config.reprojection_threshold_px > 0.0 {
-            config.reprojection_threshold_px
-        } else {
-            RansacConfig::default().reprojection_threshold_px
-        };
+    let reprojection_threshold_px = effective_reprojection_threshold(config);
     let thresh_sq = reprojection_threshold_px * reprojection_threshold_px;
     let required_inliers = config.min_inliers.max(4);
     let mut rng = SplitMix64(config.seed);
@@ -268,17 +271,55 @@ pub fn solve_pnp_ransac(
         });
     }
 
-    let in_3d: Vec<[f32; 3]> = best_inliers.iter().map(|&i| points_3d[i]).collect();
-    let in_2d: Vec<[f32; 2]> = best_inliers.iter().map(|&i| points_2d[i]).collect();
-    let polished = refine_pnp_lm(&in_3d, &in_2d, intrinsics, best_pose, 30);
-    let rmse =
-        compute_rmse(&in_3d, &in_2d, intrinsics, &polished).ok_or(PoseError::DegenerateGeometry)?;
+    let mut polished_pose = best_pose;
+    let mut final_inliers = best_inliers;
+    for _ in 0..3 {
+        let in_3d: Vec<[f32; 3]> = final_inliers.iter().map(|&i| points_3d[i]).collect();
+        let in_2d: Vec<[f32; 2]> = final_inliers.iter().map(|&i| points_2d[i]).collect();
+        polished_pose = refine_pnp_lm(&in_3d, &in_2d, intrinsics, polished_pose, 30);
+        let reclassified =
+            classify_inliers(points_3d, points_2d, intrinsics, &polished_pose, thresh_sq);
+        if reclassified.len() < required_inliers {
+            return Err(PoseError::InsufficientInliers {
+                needed: required_inliers,
+                got: reclassified.len(),
+            });
+        }
+        if reclassified == final_inliers {
+            break;
+        }
+        final_inliers = reclassified;
+    }
+    let in_3d: Vec<[f32; 3]> = final_inliers.iter().map(|&i| points_3d[i]).collect();
+    let in_2d: Vec<[f32; 2]> = final_inliers.iter().map(|&i| points_2d[i]).collect();
+    let rmse = compute_rmse(&in_3d, &in_2d, intrinsics, &polished_pose)
+        .ok_or(PoseError::DegenerateGeometry)?;
 
     Ok(PnpSolution {
-        pose: polished,
+        pose: polished_pose,
         rmse_px: rmse,
-        inliers: best_inliers.len(),
+        inliers: final_inliers.len(),
     })
+}
+
+fn classify_inliers(
+    points_3d: &[[f32; 3]],
+    points_2d: &[[f32; 2]],
+    intrinsics: &PinholeIntrinsics,
+    pose: &Pose6D,
+    threshold_squared: f32,
+) -> Vec<usize> {
+    (0..points_3d.len())
+        .filter(|&index| {
+            intrinsics
+                .project(pose.transform_point(points_3d[index]))
+                .is_some_and(|projected| {
+                    let dx = projected[0] - points_2d[index][0];
+                    let dy = projected[1] - points_2d[index][1];
+                    dx * dx + dy * dy <= threshold_squared
+                })
+        })
+        .collect()
 }
 
 /// Solves 6DoF pose for a rectangular planar target (e.g., a printed fiducial marker)
@@ -410,12 +451,11 @@ fn init_epnp(
         if cc.iter().map(|p| p.z).sum::<f32>() <= 0.0 {
             continue;
         }
-        if let Some(pose) = kabsch_align(&cw, &cc) {
-            if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &pose) {
-                if best.is_none_or(|(b, _)| rmse < b) {
-                    best = Some((rmse, pose));
-                }
-            }
+        if let Some(pose) = kabsch_align(&cw, &cc)
+            && let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &pose)
+            && best.is_none_or(|(b, _)| rmse < b)
+        {
+            best = Some((rmse, pose));
         }
     }
     best.map(|(_, p)| p)

@@ -4,9 +4,58 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      cargo-dependencies:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - rust
+  - package-ecosystem: cargo
+    directory: /apps/android-rust
+    schedule:
+      interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      android-rust-dependencies:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - rust
+  - package-ecosystem: cargo
+    directory: /apps/linux
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      linux-demo-dependencies:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - rust
+  - package-ecosystem: gradle
+    directory: /apps/android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      android-gradle-dependencies:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - github_actions

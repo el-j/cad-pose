@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
         let rgb = image.into_raw();
-        for (index, pixel) in rgb.chunks_exact(3).enumerate() {
+        for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
             let r = pixel[0];
             let g = pixel[1];
             let b = pixel[2];

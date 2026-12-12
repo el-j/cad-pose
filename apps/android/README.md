@@ -3,7 +3,7 @@
 This is a minimal native Android demonstration of live grayscale tracking. CameraX sends the
 `ImageProxy` Y plane to the Rust JNI bridge without converting it to RGB. The Kotlin overlay
 projects the cube returned by `DemoTracker` over CameraX `PreviewView`. The on-screen status
-includes v0.2 pose-fit RMSE and marker-area diagnostics.
+includes v0.3 pose-fit RMSE and marker-area diagnostics.
 
 ## Which `cad-pose` version is used?
 
@@ -68,7 +68,7 @@ refinement, filtering, VIO primitives, and projection into camera space.
 
 Requirements:
 
-- Android SDK 36 and NDK
+- Android SDK 37 and NDK
 - JDK 17 (`JAVA_HOME` must point to it)
 - Rust with the Android targets installed
 - `cargo-ndk` 4.1 or newer on `PATH`

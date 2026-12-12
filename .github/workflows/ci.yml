@@ -26,7 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
       - run: cargo check --all-targets --all-features
       - run: cargo check --all-targets --no-default-features
 
@@ -54,6 +56,7 @@ jobs:
           java-version: 17
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - run: ./apps/android/scripts/build-android.sh

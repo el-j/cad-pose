@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: cad-pose and Rust versions
-      placeholder: "cad-pose 0.1.0, rustc 1.85.0"
+      placeholder: "cad-pose 0.3.0, rustc 1.100.1"
     validations:
       required: true
   - type: textarea

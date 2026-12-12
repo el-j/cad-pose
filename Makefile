@@ -35,11 +35,11 @@ test: ## Run all crate targets and feature configurations
 	$(CARGO) test --all-targets --all-features
 	$(CARGO) test --all-targets --no-default-features
 
-test-msrv: ## Test every Rust target on the declared Rust 1.85 MSRV
-	$(CARGO) +1.85 test --all-targets --all-features
-	$(CARGO) +1.85 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
-	$(CARGO) +1.85 test --manifest-path apps/linux/Cargo.toml --all-targets
-	$(CARGO) +1.85 test --manifest-path apps/android-rust/Cargo.toml --all-targets
+test-msrv: ## Test every Rust target on the declared Rust 1.100.1 MSRV
+	$(CARGO) +1.100.1 test --all-targets --all-features
+	$(CARGO) +1.100.1 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
+	$(CARGO) +1.100.1 test --manifest-path apps/linux/Cargo.toml --all-targets
+	$(CARGO) +1.100.1 test --manifest-path apps/android-rust/Cargo.toml --all-targets
 
 test-layout: ## Enforce one test file per source module and source-size/stub policy
 	@for source in src/*.rs; do \

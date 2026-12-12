@@ -18,8 +18,8 @@
 7. Create and push the annotated version tag:
 
    ```bash
-   git tag -a v0.1.0 -m "cad-pose 0.1.0"
-   git push origin v0.1.0
+   git tag -a vX.Y.Z -m "cad-pose X.Y.Z"
+   git push origin vX.Y.Z
    ```
 
 8. The `release.yml` workflow reruns release validation and publishes to crates.io through the protected `production` environment.
