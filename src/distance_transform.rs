@@ -285,7 +285,14 @@ impl DistanceFieldWorkspace {
         if w < 4 || h < 4 {
             return None;
         }
-        if u < 1.5 || v < 1.5 || u >= (w as f32 - 2.5) || v >= (h as f32 - 2.5) {
+        // Written so NaN is rejected too (every comparison with NaN is false).
+        if u.is_nan()
+            || v.is_nan()
+            || u < 1.5
+            || v < 1.5
+            || u >= (w as f32 - 2.5)
+            || v >= (h as f32 - 2.5)
+        {
             return None;
         }
         let xi = u.floor() as usize;

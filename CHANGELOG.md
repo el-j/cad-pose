@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 
 - `solve_markerless_pose_detailed` and `MarkerlessSolution`, reporting how many correspondences the pose was
@@ -14,10 +16,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `PoseError::LowObjectConfidence { got, min }`, returned instead of a misleading
   `InsufficientMarkerlessCorrespondences { got: 0 }` when the object confidence is below the minimum. (#10)
 
+### Fixed
+
+- `solve_pnp`, `solve_pnp_ransac`, `solve_planar_quad` and the markerless solvers **hung forever** on NaN, infinite
+  or huge (> 1e15) coordinates, because nalgebra's SVD never converges on them. Input is now validated up front
+  (`PoseError::NonFiniteInput`, `PoseError::InvalidIntrinsics`) and every SVD has an iteration cap.
+- Coincident or collinear 3D points, and identical pixels, are rejected with `PoseError::DegenerateGeometry` instead
+  of "fitting" with a near-zero RMSE and an undetermined rotation.
+- `PinholeIntrinsics::project` returned `Some(NaN)` for a NaN depth and the principal point for an infinite one; it
+  now returns `None` for any non-finite input or result. `DistanceFieldWorkspace::sample_dist_and_grad` rejects NaN.
+- `PoseSmoother::update` ignores non-finite measurements; one NaN used to poison the filter permanently.
+- `ImuAttitudeTracker::push` skips non-finite samples; one NaN used to destroy the attitude permanently.
+- `ArSession::lock_pose` ignores a non-finite pose instead of propagating NaN into every rendered matrix.
+- `refine_edge_icp` no longer overflows `width * height` for absurd dimensions (panic in debug, wrap in release).
+- A NaN detector or keypoint confidence is rejected by the markerless solver rather than accepted.
+- New `tests/robustness.rs` covers all of the above, with a timeout guard against hangs.
+
 ### Changed
 
-- **Breaking:** `PoseError` is now `#[non_exhaustive]`, and has a new variant. Exhaustive `match`es need a wildcard
-  arm; this needs a 0.2.0 release.
+- **Breaking:** `PoseError` is now `#[non_exhaustive]` and has new variants (`LowObjectConfidence`, `NonFiniteInput`,
+  `InvalidIntrinsics`). Exhaustive `match`es need a wildcard arm.
 
 ## [0.1.1] - 2026-12-12
 

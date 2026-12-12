@@ -62,4 +62,12 @@ pub enum PoseError {
         /// Minimum required confidence.
         min: f32,
     },
+
+    /// An input coordinate was NaN, infinite or implausibly large (above 1e15).
+    #[error("input contains a non-finite or out-of-range coordinate")]
+    NonFiniteInput,
+
+    /// The camera intrinsics are unusable (non-finite values, or a non-positive focal length).
+    #[error("invalid camera intrinsics")]
+    InvalidIntrinsics,
 }

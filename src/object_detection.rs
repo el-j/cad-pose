@@ -119,7 +119,8 @@ pub fn solve_markerless_pose_detailed(
     config: MarkerlessConfig,
 ) -> Result<MarkerlessSolution, PoseError> {
     let min_object_confidence = config.min_object_confidence.clamp(0.0, 1.0);
-    if detection.confidence < min_object_confidence {
+    // `!(a >= b)` so a NaN confidence is rejected rather than slipping through.
+    if detection.confidence.is_nan() || detection.confidence < min_object_confidence {
         return Err(PoseError::LowObjectConfidence {
             got: detection.confidence,
             min: min_object_confidence,
@@ -132,7 +133,8 @@ pub fn solve_markerless_pose_detailed(
         .collect();
     let mut detected_by_id: HashMap<u32, DetectedKeypoint> = HashMap::new();
     for keypoint in &detection.keypoints {
-        if keypoint.confidence < config.min_keypoint_confidence.clamp(0.0, 1.0)
+        if keypoint.confidence.is_nan()
+            || keypoint.confidence < config.min_keypoint_confidence.clamp(0.0, 1.0)
             || !keypoint.pixel.iter().all(|value| value.is_finite())
         {
             continue;
