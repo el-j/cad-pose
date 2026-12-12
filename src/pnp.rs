@@ -195,6 +195,9 @@ pub fn solve_planar_quad(
     corners_2d: &[[f32; 2]; 4],
     intrinsics: &PinholeIntrinsics,
 ) -> Result<PnpSolution, PoseError> {
+    if quad_size_xy[0] <= 0.0 || quad_size_xy[1] <= 0.0 {
+        return Err(PoseError::DegenerateGeometry);
+    }
     let hx = quad_size_xy[0] * 0.5;
     let hy = quad_size_xy[1] * 0.5;
     let pts_3d = [
@@ -359,6 +362,9 @@ fn init_planar_pnp(
     }
     let svd_cov = cov.svd(true, false);
     let u = svd_cov.u?;
+    if svd_cov.singular_values[1] < 1e-8 {
+        return None;
+    }
     let mut b1 = u.column(0).into_owned();
     let mut b2 = u.column(1).into_owned();
     let mut b3 = b1.cross(&b2);
@@ -627,5 +633,118 @@ impl SplitMix64 {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    #![allow(clippy::type_complexity)]
+
+    use super::*;
+    use nalgebra::UnitQuaternion;
+
+    fn synthetic() -> (PinholeIntrinsics, [f32; 3], Vec<[f32; 3]>, Vec<[f32; 2]>) {
+        let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
+        let pose = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+            Vector3::new(0.03, -0.02, 0.9),
+        );
+        let points = vec![
+            [-0.15, -0.10, -0.05],
+            [0.15, -0.10, 0.02],
+            [0.14, 0.12, -0.04],
+            [-0.12, 0.11, 0.06],
+            [0.0, -0.02, 0.12],
+            [0.08, 0.05, -0.10],
+            [-0.07, -0.06, 0.09],
+            [0.11, -0.09, 0.08],
+        ];
+        let pixels = points
+            .iter()
+            .map(|point| camera.project(pose.transform_point(*point)).unwrap())
+            .collect();
+        (
+            camera,
+            [pose.translation.x, pose.translation.y, pose.translation.z],
+            points,
+            pixels,
+        )
+    }
+
+    #[test]
+    fn private_initializers_cover_general_planar_and_degenerate_geometry() {
+        let (camera, _, points, pixels) = synthetic();
+        assert!(init_epnp(&points[..8], &pixels[..8], &camera).is_some());
+        assert!(init_epnp(&points[..3], &pixels[..3], &camera).is_none());
+        assert!(init_dlt_pnp(&points, &pixels, &camera).is_some());
+
+        let planar = [
+            [-0.1, -0.1, 0.0],
+            [0.1, -0.1, 0.0],
+            [0.1, 0.1, 0.0],
+            [-0.1, 0.1, 0.0],
+        ];
+        let pose = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.1, -0.2, 0.15),
+            Vector3::new(0.0, 0.0, 0.8),
+        );
+        let planar_pixels =
+            planar.map(|point| camera.project(pose.transform_point(point)).unwrap());
+        assert!(init_epnp(&planar, &planar_pixels, &camera).is_none());
+        assert!(init_planar_pnp(&planar, &planar_pixels, &camera).is_some());
+
+        let collinear = [[0.0, 0.0, 0.0]; 4];
+        assert!(init_epnp(&collinear, &[[0.0; 2]; 4], &camera).is_none());
+        assert!(init_planar_pnp(&collinear, &[[0.0; 2]; 4], &camera).is_none());
+    }
+
+    #[test]
+    fn rigid_alignment_rotation_projection_and_cost_helpers_are_independent() {
+        let source = [
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        ];
+        let transform = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.2, -0.1, 0.3),
+            Vector3::new(0.2, -0.1, 0.4),
+        );
+        let destination = source
+            .map(|point| Vector3::from(transform.transform_point([point.x, point.y, point.z])));
+        let aligned = kabsch_align(&source, &destination).expect("rigid points must align");
+        assert!(aligned.translation_error(&transform) < 1e-5);
+        assert!(aligned.rotation_error_rad(&transform) < 1e-5);
+
+        let proper =
+            nearest_rotation(&Matrix3::new(2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0)).unwrap();
+        assert!((proper.determinant() - 1.0).abs() < 1e-5);
+        let reflection = Matrix3::new(-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+        assert!(nearest_rotation(&reflection).unwrap().determinant() > 0.99);
+
+        let (camera, translation, points, pixels) = synthetic();
+        let expected = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+            Vector3::from(translation),
+        );
+        assert!(total_sq_error(&points, &pixels, &camera, &expected) < 1e-3);
+        assert!(compute_rmse(&points, &pixels, &camera, &expected).unwrap() < 0.01);
+        assert!(compute_rmse(&[], &[], &camera, &expected).is_none());
+        assert!(total_sq_error(&[points[0]], &[[f32::NAN; 2]], &camera, &expected).is_nan());
+        assert_eq!(
+            refine_pnp_lm(&points, &pixels, &camera, expected, 0),
+            expected
+        );
+    }
+
+    #[test]
+    fn splitmix_is_deterministic_and_distinct() {
+        let mut first = SplitMix64(7);
+        let mut second = SplitMix64(7);
+        for _ in 0..4 {
+            assert_eq!(first.next_u64(), second.next_u64());
+        }
+        assert_ne!(SplitMix64(0).next_u64(), SplitMix64(1).next_u64());
     }
 }

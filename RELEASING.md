@@ -2,15 +2,14 @@
 
 1. Confirm the repository is public and GitHub Pages or external links are accessible.
 2. Update `Cargo.toml` and `CHANGELOG.md` for the intended version.
-3. Run the complete checks:
+3. Run the complete checked-in gate:
 
    ```bash
-   cargo fmt --all --check
-   cargo clippy --all-targets --all-features -- -D warnings
-   cargo test --all-targets --all-features
-   cargo test --all-targets --no-default-features
-   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
-   cargo package
+   make check
+   make test-msrv
+   make coverage
+   make deny
+   make audit
    ```
 
 4. Build and run every example with `cargo run --release --example <name>`.

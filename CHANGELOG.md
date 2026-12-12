@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Added radial-distortion inversion and distortion-aware PnP/Edge-ICP Jacobians.
+- Corrected rendering projection orientation and bounded fiducial hit testing to marker pixels.
+- Reoriented detected planes toward the camera for physically meaningful upward/downward classification.
+- Split session lighting/plane geometry into its own tested internal module.
+- Hardened ICP, quad-detector, image-workspace, and planar-marker configuration edge cases.
+- Added a Makefile, Criterion benchmarks, per-module tests, dependency policy, and clean-room package validation.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

@@ -85,3 +85,15 @@ fn impossible_pose_filter_does_not_create_detected_quad() {
     assert!(found.is_empty());
     let _ = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::zeros());
 }
+
+#[test]
+fn detector_clamps_extreme_area_and_fill_configuration() {
+    let image = square_image(320, 240);
+    let config = QuadDetectorConfig {
+        min_area_px: -100.0,
+        max_area_fraction: 2.0,
+        min_fill_ratio: -1.0,
+        ..QuadDetectorConfig::default()
+    };
+    assert!(!detect_quads(&image, 320, 240, &config).is_empty());
+}

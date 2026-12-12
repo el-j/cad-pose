@@ -403,6 +403,8 @@ pub fn downsample_2x(src: &[u8], width: usize, height: usize, dst: &mut Vec<u8>)
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic)]
+
     use super::*;
 
     #[test]
@@ -428,5 +430,50 @@ mod tests {
             "gx = {gx} (should point left, away from edge at x=32)"
         );
         assert!(gy.abs() < 0.1, "gy = {gy}");
+    }
+
+    #[test]
+    fn one_dimensional_distance_transform_handles_empty_sparse_and_infinite_inputs() {
+        let mut values = Vec::new();
+        let mut v = vec![0; 6];
+        let mut z = vec![0.0; 6];
+        let mut empty_writes = 0;
+        dt_1d(&[], &mut v, &mut z, |_, _, _| empty_writes += 1);
+        assert_eq!(empty_writes, 0);
+
+        let mut infinite = vec![];
+        dt_1d(&[DT_INF; 3], &mut v, &mut z, |q, value, argmin| {
+            infinite.push((q, value, argmin));
+        });
+        assert_eq!(infinite, [(0, DT_INF, 0), (1, DT_INF, 0), (2, DT_INF, 0)]);
+
+        dt_1d(
+            &[DT_INF, 0.0, DT_INF, 0.0, DT_INF],
+            &mut v,
+            &mut z,
+            |q, value, argmin| {
+                values.push((q, value, argmin));
+            },
+        );
+        assert_eq!(values.len(), 5);
+        assert_eq!(values[1], (1, 0.0, 1));
+        assert_eq!(values[2], (2, 1.0, 1));
+        assert_eq!(values[3], (3, 0.0, 3));
+    }
+
+    #[test]
+    fn zero_distance_gradient_and_overflow_are_well_defined() {
+        let mut workspace = DistanceFieldWorkspace::new(8, 8);
+        let mut image = vec![0_u8; 8 * 8];
+        image[4 * 8 + 4] = 255;
+        let edges = workspace.compute_from_gray(&image, 8, 8, 1);
+        if edges > 0 {
+            for y in 2..6 {
+                for x in 2..6 {
+                    assert!(workspace.sample_dist_and_grad(x as f32, y as f32).is_some());
+                }
+            }
+        }
+        assert_eq!(downsample_2x(&[], usize::MAX, 2, &mut Vec::new()), (0, 0));
     }
 }

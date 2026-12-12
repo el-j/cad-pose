@@ -642,3 +642,70 @@ fn detect_corners_grid(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optical_flow_rejects_flat_patches_and_tracks_a_shifted_corner() {
+        let width = 64_usize;
+        let height = 48_usize;
+        let blank = vec![128_u8; width * height];
+        assert!(
+            track_klt_level(&blank, &blank, width, height, [32.0, 24.0], [32.0, 24.0], 1).is_none()
+        );
+        assert!(
+            track_klt_level(&blank, &blank, width, height, [1.0, 1.0], [1.0, 1.0], 1).is_none()
+        );
+
+        let mut previous = vec![20_u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                previous[y * width + x] = if ((x / 8) + (y / 8)) % 2 == 0 {
+                    230
+                } else {
+                    20
+                };
+            }
+        }
+        let mut current = vec![20_u8; width * height];
+        for y in 0..height {
+            for x in 2..width {
+                current[y * width + x] = previous[y * width + x - 2];
+            }
+        }
+        let tracked = track_klt_level(
+            &previous,
+            &current,
+            width,
+            height,
+            [24.0, 24.0],
+            [25.0, 24.0],
+            8,
+        );
+        assert!(tracked.is_some());
+    }
+
+    #[test]
+    fn translation_solver_and_feature_grid_handle_degenerate_inputs() {
+        let camera = PinholeIntrinsics::new(300.0, 300.0, 80.0, 60.0, 160, 120);
+        let pairs = [
+            ([70.0, 50.0], [72.0, 50.0]),
+            ([90.0, 50.0], [92.0, 50.0]),
+            ([70.0, 70.0], [72.0, 70.0]),
+            ([90.0, 70.0], [92.0, 70.0]),
+            ([60.0, 40.0], [62.0, 40.0]),
+            ([100.0, 80.0], [102.0, 80.0]),
+        ];
+        let solved =
+            solve_derotated_translation(&pairs, UnitQuaternion::identity(), &camera, 0.6, 0.015);
+        assert!(solved.x.is_finite() && solved.x.abs() > 0.0);
+
+        let blank = vec![0_u8; 160 * 120];
+        assert!(detect_corners_grid(&blank, 160, 120, 0, 1.0, &[]).is_empty());
+        assert!(detect_corners_grid(&blank, 8, 8, 64, 1.0, &[]).is_empty());
+        let occupied = [[20.0, 20.0]];
+        assert!(detect_corners_grid(&blank, 160, 120, 1, 1.0, &occupied).is_empty());
+    }
+}

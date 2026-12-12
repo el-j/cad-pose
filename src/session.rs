@@ -12,6 +12,7 @@ use crate::filter::PoseSmoother;
 use crate::icp::{AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp_with_config};
 use crate::pnp::{PnpSolution, solve_pnp};
 use crate::quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads};
+use crate::session_geometry::{detect_planes_ransac, estimate_lighting, point_in_convex_polygon};
 use crate::vio::{ImuSample, VioConfig, VioUpdate, VisualInertialTracker};
 use nalgebra::Vector3;
 
@@ -453,24 +454,6 @@ impl ArFrame {
     }
 }
 
-fn point_in_convex_polygon(point: [f32; 2], polygon: &[[f32; 2]; 4]) -> bool {
-    let mut sign = 0.0_f32;
-    for index in 0..polygon.len() {
-        let a = polygon[index];
-        let b = polygon[(index + 1) % polygon.len()];
-        let cross = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]);
-        if cross.abs() <= 1e-6 {
-            continue;
-        }
-        if sign == 0.0 {
-            sign = cross.signum();
-        } else if cross.signum() != sign {
-            return false;
-        }
-    }
-    true
-}
-
 /// Top-level pure-Rust AR tracking session, designed as an ergonomic Rust counterpart to Google
 /// ARCore's `Session`.
 pub struct ArSession {
@@ -773,7 +756,11 @@ impl ArSession {
             if state == TrackingState::Tracking && self.config.enable_plane_detection {
                 let up_cam = Vector3::from(self.vio.up_in_camera());
                 let up_obj = (self.pose.rotation.inverse() * up_cam).normalize();
-                detect_planes_ransac(&point_cloud.points, up_obj)
+                detect_planes_ransac(
+                    &point_cloud.points,
+                    up_obj,
+                    Vector3::from(self.pose.camera_origin_in_object()),
+                )
             } else {
                 Vec::new()
             };
@@ -833,128 +820,4 @@ impl ArSession {
             timestamp_ns,
         }
     }
-}
-
-fn estimate_lighting(gray: &[u8], width: usize, height: usize) -> LightEstimate {
-    let n = width.saturating_mul(height);
-    if n == 0 || gray.len() < n {
-        return LightEstimate::default();
-    }
-    let step = (n / 256).max(1);
-    let mut sum = 0u64;
-    let mut count = 0u64;
-    let mut i = 0usize;
-    while i < n {
-        sum += u64::from(gray[i]);
-        count += 1;
-        i += step;
-    }
-    let mean = (sum as f32) / ((count.max(1) as f32) * 255.0);
-    let ambient_scale = (mean * 2.0).clamp(0.35, 1.6);
-    LightEstimate {
-        state: LightEstimateState::Valid,
-        pixel_intensity: mean,
-        ambient_scale,
-    }
-}
-
-/// Fits the dominant 3D plane from `points` via deterministic RANSAC and classifies it relative
-/// to `up_obj` (horizontal upward/downward vs. vertical).
-fn detect_planes_ransac(points: &[[f32; 3]], up_obj: Vector3<f32>) -> Vec<DetectedPlane> {
-    let n = points.len();
-    if n < 8 {
-        return Vec::new();
-    }
-    let thresh = 0.015_f32;
-    let mut best_inliers: Vec<usize> = Vec::new();
-    let mut best_normal = Vector3::new(0.0, 1.0, 0.0);
-
-    let mut seed: u64 = 0xA11C_E000_5EED_1234;
-    let mut next_idx = |m: usize| -> usize {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((seed >> 33) as usize) % m
-    };
-
-    for _ in 0..24 {
-        let i0 = next_idx(n);
-        let i1 = next_idx(n);
-        let i2 = next_idx(n);
-        if i0 == i1 || i1 == i2 || i0 == i2 {
-            continue;
-        }
-        let p0 = Vector3::from(points[i0]);
-        let p1 = Vector3::from(points[i1]);
-        let p2 = Vector3::from(points[i2]);
-        let cross = (p1 - p0).cross(&(p2 - p0));
-        let len = cross.norm();
-        if len < 1e-5 {
-            continue;
-        }
-        let normal = cross / len;
-        let d = -normal.dot(&p0);
-
-        let mut inliers = Vec::new();
-        for (idx, &pt) in points.iter().enumerate() {
-            let dist = (normal.dot(&Vector3::from(pt)) + d).abs();
-            if dist <= thresh {
-                inliers.push(idx);
-            }
-        }
-        if inliers.len() > best_inliers.len() {
-            best_inliers = inliers;
-            best_normal = normal;
-        }
-    }
-
-    if best_inliers.len() < 6 {
-        return Vec::new();
-    }
-
-    let mut center = Vector3::zeros();
-    for &i in &best_inliers {
-        center += Vector3::from(points[i]);
-    }
-    center /= best_inliers.len() as f32;
-
-    let dot_up = best_normal.dot(&up_obj);
-    let plane_type = if dot_up > 0.75 {
-        PlaneType::HorizontalUpwardFacing
-    } else if dot_up < -0.75 {
-        PlaneType::HorizontalDownwardFacing
-    } else {
-        PlaneType::Vertical
-    };
-
-    let ref_axis = if best_normal.x.abs() < 0.9 {
-        Vector3::x()
-    } else {
-        Vector3::y()
-    };
-    let tx = best_normal.cross(&ref_axis).normalize();
-    let tz = best_normal.cross(&tx).normalize();
-    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
-    let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
-    for &i in &best_inliers {
-        let rel = Vector3::from(points[i]) - center;
-        let px = rel.dot(&tx);
-        let pz = rel.dot(&tz);
-        min_x = min_x.min(px);
-        max_x = max_x.max(px);
-        min_z = min_z.min(pz);
-        max_z = max_z.max(pz);
-    }
-
-    let rot = nalgebra::UnitQuaternion::rotation_between(&Vector3::y(), &best_normal)
-        .unwrap_or_else(nalgebra::UnitQuaternion::identity);
-
-    vec![DetectedPlane {
-        id: 1,
-        plane_type,
-        center_pose: Pose6D::from_parts(rot, center),
-        normal: [best_normal.x, best_normal.y, best_normal.z],
-        extent_x: (max_x - min_x).max(0.05),
-        extent_z: (max_z - min_z).max(0.05),
-    }]
 }

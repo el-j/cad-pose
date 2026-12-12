@@ -163,12 +163,12 @@ Apple M3 Pro (Rust 1.99.1, release profile) are:
 
 | Workload | Median |
 | --- | ---: |
-| Four-point PnP | 19.7 µs |
-| RANSAC PnP, eight points/one outlier | 1.69 ms |
-| Distance field, 640×480 step image | 7.33 ms |
-| Quad detect + solve, 320×240 | 330 µs |
-| `ArSession::update`, 320×240 | 609 µs |
-| Edge-ICP, 480×270 synthetic triangle | 2.45 ms |
+| Four-point PnP | 14.5 µs |
+| RANSAC PnP, eight points/one outlier | 1.43 ms |
+| Distance field, 640×480 step image | 3.08 ms |
+| Quad detect + solve, 320×240 | 241 µs |
+| `ArSession::update`, 320×240 | 465 µs |
+| Edge-ICP, 480×270 synthetic triangle | 1.77 ms |
 
 These are reproducible synthetic workloads, not universal camera guarantees. Use the benchmark
 suite and a representative hardware/device camera for production sizing.

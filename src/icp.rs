@@ -121,6 +121,8 @@ pub fn refine_edge_icp_with_config(
         });
     }
 
+    let huber_delta_px = config.huber_delta_px.max(1e-3);
+    let max_residual_px = config.max_residual_px.max(1e-3);
     let mut pose = initial_pose;
 
     // Coarse 2x pyramid pass widens the capture basin for larger initial perturbations.
@@ -140,8 +142,8 @@ pub fn refine_edge_icp_with_config(
                 &coarse_k,
                 &mut pose,
                 config.coarse_iterations,
-                config.huber_delta_px * 0.75,
-                config.max_residual_px * 0.75,
+                huber_delta_px * 0.75,
+                max_residual_px * 0.75,
                 config.min_inliers,
                 false,
             );
@@ -163,8 +165,8 @@ pub fn refine_edge_icp_with_config(
         intrinsics,
         &mut pose,
         config.fine_iterations,
-        config.huber_delta_px * 0.6,
-        config.max_residual_px,
+        huber_delta_px * 0.6,
+        max_residual_px,
         config.min_inliers,
         true,
     )?;
@@ -175,7 +177,7 @@ pub fn refine_edge_icp_with_config(
         inlier_ratio: stats.inlier_ratio,
         inliers: stats.inliers,
         converged: stats.inliers >= config.min_inliers
-            && stats.mean_residual_px < config.huber_delta_px * 2.0,
+            && stats.mean_residual_px < huber_delta_px * 2.0,
     })
 }
 
@@ -376,4 +378,64 @@ fn eval_robust_cost(
         cost += robust_cost(clamped, huber_delta, use_cauchy);
     }
     cost
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::{EdgeConfig, EdgePoint};
+
+    #[test]
+    fn robust_losses_cover_cauchy_huber_transition_and_huber_tail() {
+        let delta = 3.0;
+        assert!((robust_cost(1.0, delta, true) - 4.5 * (10.0_f32 / 9.0).ln()).abs() < 1e-5);
+        assert_eq!(robust_cost(1.0, delta, false), 0.5);
+        assert_eq!(robust_cost(5.0, delta, false), 10.5);
+    }
+
+    #[test]
+    fn zero_iteration_level_returns_initial_statistics() {
+        let model = EdgeModel::from_triangles(
+            &[[-0.04, -0.04, 0.0], [0.04, -0.04, 0.0], [0.0, 0.04, 0.0]],
+            &[[0, 1, 2]],
+            EdgeConfig::default(),
+        );
+        let workspace = DistanceFieldWorkspace::new(64, 48);
+        let camera = PinholeIntrinsics::new(500.0, 500.0, 32.0, 24.0, 64, 48);
+        let mut pose = Pose6D::from_parts(
+            nalgebra::UnitQuaternion::identity(),
+            nalgebra::Vector3::new(0.0, 0.0, 0.5),
+        );
+        let stats = run_level(
+            &model, &workspace, &camera, &mut pose, 0, 3.0, 40.0, 1, true,
+        )
+        .expect("zero iterations returns initial statistics");
+        assert_eq!(stats.inliers, 0);
+        assert_eq!(stats.inlier_ratio, 0.0);
+        assert!(stats.mean_residual_px.is_infinite());
+    }
+
+    #[test]
+    fn level_rejects_models_that_project_nowhere() {
+        let model = EdgeModel {
+            points: vec![EdgePoint {
+                pos: [0.0, 0.0, -1.0],
+                dir: [1.0, 0.0, 0.0],
+                normal_a: [0.0, 0.0, 1.0],
+                normal_b: None,
+                tag: 0,
+            }],
+        };
+        let workspace = DistanceFieldWorkspace::new(64, 48);
+        let camera = PinholeIntrinsics::new(500.0, 500.0, 32.0, 24.0, 64, 48);
+        let mut pose = Pose6D::identity();
+        assert!(matches!(
+            run_level(
+                &model, &workspace, &camera, &mut pose, 1, 3.0, 40.0, 1, false
+            ),
+            Err(PoseError::NoVisibleEdges)
+        ));
+    }
 }

@@ -41,6 +41,17 @@ fn imu_tracker_handles_first_nonmonotonic_and_bad_gravity_samples() {
             .angle_to(&UnitQuaternion::identity())
             < 1e-5
     );
+    imu.push(ImuSample {
+        timestamp_ns: 2_000_000_000,
+        gyro_rad_s: [0.0, 0.2, 0.0],
+        accel_m_s2: [-9.81, 0.0, 0.0],
+    });
+    imu.push(ImuSample {
+        timestamp_ns: 3_000_000_000,
+        gyro_rad_s: [0.0; 3],
+        accel_m_s2: [0.0, -9.81, 0.0],
+    });
+    assert!(imu.up_in_camera().iter().all(|value| value.is_finite()));
 }
 
 #[test]

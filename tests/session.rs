@@ -222,3 +222,64 @@ fn attached_cad_model_supplies_model_hits_and_pnp_can_lock_session() {
             .any(|hit| hit.trackable == TrackableKind::CadModel)
     );
 }
+
+#[test]
+fn public_frame_accessors_and_failed_pnp_preserve_session_state() {
+    let camera = PinholeIntrinsics::new(500.0, 450.0, 160.0, 120.0, 320, 240);
+    let mut session = ArSession::new(SessionConfig {
+        enable_vio: false,
+        enable_quad_detection: false,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        ..SessionConfig::default()
+    });
+    session.push_imu(cad_pose::ImuSample {
+        timestamp_ns: 1,
+        gyro_rad_s: [1.0, 1.0, 1.0],
+        accel_m_s2: [0.0, -9.81, 0.0],
+    });
+    let before = session.predict_camera();
+    let pnp_error = session
+        .lock_from_pnp(&[[0.0; 3]; 3], &[[0.0; 2]; 3], &camera)
+        .unwrap_err();
+    assert!(matches!(
+        pnp_error,
+        cad_pose::PoseError::InsufficientCorrespondences { needed: 4, got: 3 }
+    ));
+    assert_eq!(
+        session.predict_camera().tracking_state(),
+        before.tracking_state()
+    );
+
+    session.resume();
+    let unlocked = session.update(&vec![128_u8; 320 * 240], 320, 240, 7, &camera);
+    assert_eq!(
+        unlocked.camera().tracking_failure_reason(),
+        TrackingFailureReason::BadState
+    );
+    assert!(unlocked.hit_test(160.0, 120.0).is_empty());
+    assert_eq!(
+        unlocked.light_estimate().state,
+        cad_pose::LightEstimateState::Valid
+    );
+    assert!(unlocked.point_cloud().points.is_empty());
+    assert!(unlocked.detected_planes().is_empty());
+    assert!(unlocked.anchors().is_empty());
+    assert!(unlocked.detected_quads().is_empty());
+    assert!(unlocked.icp_result().is_none());
+    assert!(unlocked.vio_update().is_none());
+    assert_eq!(unlocked.camera().intrinsics(), camera);
+    assert_eq!(
+        unlocked.camera().object_to_camera(),
+        unlocked.camera().pose().inverse()
+    );
+
+    session.set_cad_model(EdgeModel::default());
+    session.lock_pose(Pose6D::from_parts(
+        UnitQuaternion::identity(),
+        Vector3::new(0.0, 0.0, 0.5),
+    ));
+    let tracked = session.update(&vec![128_u8; 320 * 240], 320, 240, 8, &camera);
+    assert_eq!(tracked.camera().tracking_state(), TrackingState::Tracking);
+    assert_eq!(tracked.timestamp_ns(), 8);
+}

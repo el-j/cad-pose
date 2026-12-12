@@ -21,6 +21,9 @@ jobs:
       - run: cargo test --all-targets --all-features
       - run: cargo test --all-targets --no-default-features
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+      - run: cargo test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
+      - run: cargo test --manifest-path apps/linux/Cargo.toml --all-targets
+      - run: cargo test --manifest-path apps/android-rust/Cargo.toml --all-targets
       - run: cargo package
 
   publish:

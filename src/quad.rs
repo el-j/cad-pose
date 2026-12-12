@@ -61,6 +61,9 @@ pub fn detect_quads(
     if width < 16 || height < 16 || gray.len() < n {
         return Vec::new();
     }
+    let min_area_px = config.min_area_px.max(0.0);
+    let max_area_fraction = config.max_area_fraction.clamp(0.0, 1.0);
+    let min_fill_ratio = config.min_fill_ratio.clamp(0.0, 1.0);
 
     // 1. Build 2D integral image `(width + 1) x (height + 1)` for O(1) local-mean thresholding.
     let iw = width + 1;
@@ -98,7 +101,7 @@ pub fn detect_quads(
     // 2. BFS connected components on dark foreground pixels, keeping boundary pixels per blob.
     let mut visited = vec![0u8; n];
     let mut queue: Vec<(usize, usize)> = Vec::new();
-    let max_area = (n as f32) * config.max_area_fraction;
+    let max_area = (n as f32) * max_area_fraction;
     let mut quads = Vec::new();
 
     for sy in 2..(height - 2) {
@@ -151,14 +154,14 @@ pub fn detect_quads(
 
             let comp_area = queue.len() as f32;
             if touches_border
-                || comp_area < config.min_area_px
+                || comp_area < min_area_px
                 || comp_area > max_area
                 || boundary.len() < 12
             {
                 continue;
             }
 
-            if let Some(corners) = fit_quad_to_boundary(&boundary, config.min_fill_ratio) {
+            if let Some(corners) = fit_quad_to_boundary(&boundary, min_fill_ratio) {
                 quads.push(corners);
             }
         }
@@ -443,4 +446,73 @@ fn quad_area(c: &[[f32; 2]; 4]) -> f32 {
         s += c[i][0] * c[j][1] - c[j][0] * c[i][1];
     }
     (s * 0.5).abs()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn geometry_helpers_cover_degenerate_and_regular_shapes() {
+        assert_eq!(polygon_area(&[]), 0.0);
+        assert_eq!(polygon_area(&[[0.0, 0.0], [1.0, 0.0]]), 0.0);
+        assert_eq!(
+            polygon_area(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
+            4.0
+        );
+        assert_eq!(convex_hull(&[[0.0, 0.0], [1.0, 1.0]]).len(), 2);
+
+        let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        assert_eq!(quad_area(&square), 4.0);
+        assert!(max_area_quad(&square).is_some());
+        assert!(max_area_quad(&square[..3]).is_none());
+        assert_eq!(
+            order_corners_cw([square[2], square[0], square[3], square[1]]),
+            square
+        );
+
+        let mut raw_boundary = Vec::new();
+        for index in 0..20 {
+            let value = 10.0 + index as f32;
+            raw_boundary.push([value, 10.0]);
+            raw_boundary.push([30.0, value]);
+            raw_boundary.push([30.0 - (index as f32), 30.0]);
+            raw_boundary.push([10.0, 30.0 - (index as f32)]);
+        }
+        let boundary = convex_hull(&raw_boundary);
+        assert!(max_area_quad(&boundary).is_some());
+        assert!(fit_quad_to_boundary(&boundary, 0.85).is_some());
+        assert!(fit_quad_to_boundary(&[[0.0; 2]; 3], 0.85).is_none());
+        assert!(fit_quad_to_boundary(&[[0.0; 2]; 20], 0.85).is_none());
+    }
+
+    #[test]
+    fn edge_refinement_reports_bad_lines_and_recovers_axis_aligned_square() {
+        assert!(fit_line_2d(&[]).is_none());
+        assert!(fit_line_2d(&[[0.0, 0.0], [1.0, 1.0]]).is_none());
+        let line = fit_line_2d(&[[0.0, 2.0], [1.0, 2.0], [2.0, 2.0]]).unwrap();
+        assert!((line[0] * 1.0 + line[1] * 2.0 + line[2]).abs() < 1e-3);
+
+        let quad = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
+        let mut boundary = Vec::new();
+        for i in 0..20 {
+            let v = 10.0 + i as f32;
+            boundary.push([v, 10.0]);
+            boundary.push([v, 30.0]);
+            boundary.push([10.0, v]);
+            boundary.push([30.0, v]);
+        }
+        let refined = refine_quad_edges(&boundary, &quad).unwrap();
+        for expected in quad {
+            assert!(refined.iter().any(|corner| {
+                (corner[0] - expected[0]).abs() < 0.1 && (corner[1] - expected[1]).abs() < 0.1
+            }));
+        }
+
+        let tiny = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert!(refine_quad_edges(&boundary, &tiny).is_none());
+        assert!(refine_quad_edges(&[], &quad).is_none());
+    }
 }

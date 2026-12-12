@@ -19,6 +19,7 @@ pub mod icp;
 pub mod pnp;
 pub mod quad;
 pub mod session;
+mod session_geometry;
 pub mod vio;
 
 pub use camera::{PinholeIntrinsics, Pose6D};
