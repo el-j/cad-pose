@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
+### Fixed
+
+- `EdgeModel::from_tagged_submeshes` no longer depends on `HashMap` iteration order: edges are sorted before
+  sampling, so the same mesh always yields the same model, including which edges survive a `max_points` cap.
+- `solve_markerless_pose` feeds correspondences to PnP/RANSAC in keypoint-id order, so identical input gives an
+  identical solution.
+
 ### Changed
 
 - Added backend-independent markerless pose initialization from detector keypoints to CAD 3D
