@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+### Fixed
+
+- The Android demo now uses AndroidX window-insets compatibility so help and tracking status
+  remain visible above status/navigation bars on devices with edge-to-edge display behavior.
+
+## [0.3.0] - 2026-12-12
+
 ### Added
 
 - `FitQuality`, `MarkerlessAcceptance`, and `PoseGate` for a documented markerless acceptance
@@ -120,7 +129,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Deterministic integration tests and runnable synthetic examples.
 - Native Android CameraX/JNI and Linux V4L2 applications using live room camera tracking.
 
-[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/el-j/cad-pose/releases/tag/v0.3.1
+[0.3.0]: https://github.com/el-j/cad-pose/releases/tag/v0.3.0
 [0.2.0]: https://github.com/el-j/cad-pose/releases/tag/v0.2.0
 [0.1.1]: https://github.com/el-j/cad-pose/releases/tag/v0.1.1
 [0.1.0]: https://github.com/el-j/cad-pose/releases/tag/v0.1.0

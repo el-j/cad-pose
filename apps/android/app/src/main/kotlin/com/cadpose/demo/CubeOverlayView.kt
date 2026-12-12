@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -22,6 +24,8 @@ class CubeOverlayView(context: Context) : View(context) {
     private var markerAreaPx = Float.NaN
     private var rotationDegrees = 0
     private var showHelp = true
+    private var topInset = 0
+    private var bottomInset = 0
     private val cube = FloatArray(16)
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(0, 255, 188)
@@ -46,6 +50,16 @@ class CubeOverlayView(context: Context) : View(context) {
         color = Color.WHITE
         textSize = 30f
         style = Paint.Style.FILL
+    }
+
+    init {
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topInset = systemBars.top
+            bottomInset = systemBars.bottom
+            invalidate()
+            insets
+        }
     }
 
     fun update(result: FloatArray, rotationDegrees: Int) {
@@ -119,14 +133,14 @@ class CubeOverlayView(context: Context) : View(context) {
         canvas.drawText(
             "$tracked  marker=$markerDetected$fit$area  points=$pointCount  planes=$planeCount  light=${"%.2f".format(light)}",
             28f,
-            height - 34f,
+            height - bottomInset - 34f,
             markerPaint,
         )
     }
 
     private fun drawHelp(canvas: Canvas) {
         val left = 24f
-        val top = 24f
+        val top = topInset + 24f
         val right = width - 24f
         val lineHeight = 43f
         val titleY = top + 42f
