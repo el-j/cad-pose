@@ -3,6 +3,9 @@
 use nalgebra::Vector3;
 use std::collections::HashMap;
 
+const DEFAULT_SAMPLE_SPACING: f32 = 0.01;
+const MAX_EDGE_POINTS: usize = 1 << 20;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -14,10 +17,10 @@ pub struct EdgeConfig {
     /// Default: `35.0`.
     pub crease_angle_deg: f32,
     /// Target spacing between sampled points along edges (in mesh units, e.g., `0.01` = 10 mm).
-    /// Default: `0.01`.
+    /// Non-positive and non-finite values use the default. Default: `0.01`.
     pub sample_spacing: f32,
     /// Maximum number of sampled edge points to retain (prevents dense CAD meshes from blowing
-    /// the frame budget). Default: `1200`.
+    /// the frame budget). Values above `1 << 20` are capped. Default: `1200`.
     pub max_points: usize,
     /// Include open boundary edges (edges belonging to only one triangle). Default: `true`.
     pub include_boundaries: bool,
@@ -121,7 +124,18 @@ impl EdgeModel {
     /// Extracts sharp crease and boundary edges from multiple tagged sub-meshes.
     #[must_use]
     pub fn from_tagged_submeshes(submeshes: &[TaggedSubmesh<'_>], config: EdgeConfig) -> Self {
-        let cos_thresh = config.crease_angle_deg.to_radians().cos();
+        let crease_angle_deg = if config.crease_angle_deg.is_finite() {
+            config.crease_angle_deg.clamp(0.0, 180.0)
+        } else {
+            EdgeConfig::default().crease_angle_deg
+        };
+        let sample_spacing = if config.sample_spacing.is_finite() && config.sample_spacing > 0.0 {
+            config.sample_spacing
+        } else {
+            DEFAULT_SAMPLE_SPACING
+        };
+        let max_points = config.max_points.min(MAX_EDGE_POINTS);
+        let cos_thresh = crease_angle_deg.to_radians().cos();
         let mut kept_segments: Vec<KeptSegment> = Vec::new();
         let mut total_length = 0.0_f32;
 
@@ -192,22 +206,22 @@ impl EdgeModel {
             }
         }
 
-        if kept_segments.is_empty() || config.max_points == 0 {
+        if kept_segments.is_empty() || max_points == 0 {
             return Self { points: Vec::new() };
         }
 
         // Adapt spacing upward if the mesh has many edges so we respect `max_points`.
-        let min_spacing = total_length / (config.max_points as f32);
-        let spacing = config.sample_spacing.max(min_spacing).max(1e-5);
+        let min_spacing = total_length / (max_points as f32);
+        let spacing = sample_spacing.max(min_spacing).max(1e-5);
 
-        let mut points = Vec::with_capacity(config.max_points.min(kept_segments.len() * 4));
+        let mut points = Vec::with_capacity(max_points.min(kept_segments.len() * 4));
         for seg in kept_segments {
             let diff = seg.b - seg.a;
             let len = diff.norm();
             let dir = diff / len;
             let steps = ((len / spacing).ceil() as usize).max(1);
             for s in 0..steps {
-                if points.len() >= config.max_points {
+                if points.len() >= max_points {
                     break;
                 }
                 // Sample segment midpoints so corners aren't double-counted.
@@ -221,7 +235,7 @@ impl EdgeModel {
                     tag: seg.tag,
                 });
             }
-            if points.len() >= config.max_points {
+            if points.len() >= max_points {
                 break;
             }
         }

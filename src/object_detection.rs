@@ -67,7 +67,10 @@ impl Default for MarkerlessConfig {
             min_object_confidence: 0.25,
             min_keypoint_confidence: 0.35,
             min_correspondences: 4,
-            ransac: RansacConfig::default(),
+            ransac: RansacConfig {
+                min_inliers: 4,
+                ..RansacConfig::default()
+            },
         }
     }
 }
@@ -127,10 +130,14 @@ pub fn solve_markerless_pose_detailed(
         });
     }
 
-    let model_by_id: HashMap<u32, [f32; 3]> = model_keypoints
-        .iter()
-        .map(|point| (point.id, point.point))
-        .collect();
+    let mut model_by_id = HashMap::<u32, [f32; 3]>::new();
+    for point in model_keypoints {
+        if let Some(previous) = model_by_id.insert(point.id, point.point)
+            && previous != point.point
+        {
+            return Err(PoseError::DuplicateModelKeypoint { id: point.id });
+        }
+    }
     let mut detected_by_id: HashMap<u32, DetectedKeypoint> = HashMap::new();
     for keypoint in &detection.keypoints {
         if keypoint.confidence.is_nan()

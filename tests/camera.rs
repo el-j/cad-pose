@@ -122,7 +122,9 @@ fn glam_conversion_preserves_rigid_pose() {
 fn zero_intrinsics_are_guarded_during_unprojection() {
     let camera = PinholeIntrinsics::new(0.0, 0.0, 10.0, 20.0, 20, 40);
     let ray = camera.unproject([10.0, 20.0]);
-    assert_eq!(ray, [0.0, 0.0, 1.0]);
+    assert!(!camera.is_valid());
+    assert!(ray.iter().all(|value| value.is_nan()));
+    assert_eq!(camera.project([0.0, 0.0, 1.0]), None);
     assert!(Matrix3::<f32>::identity().determinant() > 0.0);
 
     let degenerate_distortion = PinholeIntrinsics {
@@ -137,7 +139,7 @@ fn zero_intrinsics_are_guarded_during_unprojection() {
     );
     let mut invalid = camera;
     invalid.k1 = 1.0;
-    assert!(invalid.unproject([f32::INFINITY, 0.0])[0].is_infinite());
+    assert!(invalid.unproject([f32::INFINITY, 0.0])[0].is_nan());
 }
 
 #[cfg(feature = "serde")]

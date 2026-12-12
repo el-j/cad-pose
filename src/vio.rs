@@ -138,6 +138,8 @@ pub struct VioConfig {
     pub max_fb_error_px: f32,
     /// Huber delta (normalized image units) for 3D translation IRLS. Default: `0.015`.
     pub huber_delta_norm: f32,
+    /// Minimum successfully tracked features required for a VIO-only tracking state. Default: `6`.
+    pub min_tracked_features: usize,
 }
 
 impl Default for VioConfig {
@@ -147,6 +149,7 @@ impl Default for VioConfig {
             min_corner_score: 120.0,
             max_fb_error_px: 1.5,
             huber_delta_norm: 0.015,
+            min_tracked_features: 6,
         }
     }
 }
@@ -249,6 +252,13 @@ impl VisualInertialTracker {
         height: usize,
         intrinsics: &PinholeIntrinsics,
     ) -> VioUpdate {
+        if !intrinsics.is_valid() {
+            return VioUpdate {
+                pose: self.predict_current_pose(),
+                tracked_features: 0,
+                delta_translation: [0.0; 3],
+            };
+        }
         let n = width.saturating_mul(height);
         if width < 32 || height < 32 || gray.len() < n {
             return VioUpdate {

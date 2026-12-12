@@ -361,7 +361,11 @@ impl ArFrame {
     #[must_use]
     pub fn hit_test(&self, u: f32, v: f32) -> Vec<HitResult> {
         let mut hits = Vec::new();
-        if self.camera.tracking_state != TrackingState::Tracking {
+        if self.camera.tracking_state != TrackingState::Tracking
+            || !self.camera.intrinsics.is_valid()
+            || !u.is_finite()
+            || !v.is_finite()
+        {
             return hits;
         }
         let ray_cam = Vector3::from(self.camera.intrinsics.unproject([u, v])).normalize();
@@ -537,6 +541,7 @@ impl ArSession {
     /// Pauses tracking without discarding anchors or the loaded CAD model.
     pub fn pause(&mut self) {
         self.running = false;
+        self.failure_reason = TrackingFailureReason::None;
     }
 
     /// Feeds high-rate IMU samples (100–200 Hz) into the internal 6DoF VIO tracker.
@@ -595,7 +600,14 @@ impl ArSession {
     }
 
     /// Creates a new world-locked [`Anchor`] at `pose`, mirroring `Session.createAnchor(pose)`.
-    pub fn create_anchor(&mut self, pose: Pose6D) -> AnchorId {
+    ///
+    /// Returns [`PoseError::NonFiniteInput`] instead of storing a permanently invalid anchor.
+    pub fn create_anchor(&mut self, pose: Pose6D) -> Result<AnchorId, PoseError> {
+        if !pose.translation.iter().all(|value| value.is_finite())
+            || !pose.rotation.coords.iter().all(|value| value.is_finite())
+        {
+            return Err(PoseError::NonFiniteInput);
+        }
         let id = AnchorId(self.next_anchor_id);
         self.next_anchor_id += 1;
         self.anchors.push(Anchor {
@@ -607,7 +619,7 @@ impl ArSession {
                 TrackingState::Paused
             },
         });
-        id
+        Ok(id)
     }
 
     /// Detaches and removes an [`Anchor`] by its [`AnchorId`].
@@ -652,6 +664,16 @@ impl ArSession {
         timestamp_ns: u64,
         intrinsics: &PinholeIntrinsics,
     ) -> ArFrame {
+        if !intrinsics.is_valid() {
+            self.failure_reason = TrackingFailureReason::BadState;
+            return self.make_frame(
+                timestamp_ns,
+                LightEstimate::default(),
+                Vec::new(),
+                None,
+                None,
+            );
+        }
         self.last_intrinsics = *intrinsics;
 
         if !self.running {
@@ -744,7 +766,16 @@ impl ArSession {
                 }
             }
         } else {
-            self.failure_reason = TrackingFailureReason::None;
+            let vio_has_consensus = !self.config.enable_vio
+                || vio_update
+                    .map(|update| update.tracked_features >= self.config.vio.min_tracked_features)
+                    .unwrap_or(false)
+                || !detected_quads.is_empty();
+            self.failure_reason = if vio_has_consensus {
+                TrackingFailureReason::None
+            } else {
+                TrackingFailureReason::InsufficientFeatures
+            };
         }
 
         self.make_frame(

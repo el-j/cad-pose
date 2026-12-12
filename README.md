@@ -115,6 +115,14 @@ pose-locked wireframe cube, and report the current pose-fit RMSE and marker area
 [native app guide](https://github.com/el-j/cad-pose/tree/main/apps) and print the
 [80 mm marker](https://github.com/el-j/cad-pose/blob/main/apps/marker-80mm.svg) at 100% scale.
 
+The native demo dependency chain uses local `path` dependencies, so rebuilding these apps exercises
+the checked-out source and unreleased `main` branch changes rather than the latest crates.io release.
+
+The cube is intentionally marker-relative: move around it while keeping the marker visible. These
+apps are not room-scale SLAM and do not persist freely placed content, reconstruct room geometry,
+or provide occlusion. Visual tracking may continue briefly after the marker leaves view, with
+drift expected.
+
 The `apps/` tree is intentionally excluded from the small crates.io package; it remains available in the GitHub source repository as a full-system integration example.
 
 ## Choosing an API level

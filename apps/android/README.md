@@ -5,6 +5,65 @@ This is a minimal native Android demonstration of live grayscale tracking. Camer
 projects the cube returned by `DemoTracker` over CameraX `PreviewView`. The on-screen status
 includes v0.2 pose-fit RMSE and marker-area diagnostics.
 
+## Which `cad-pose` version is used?
+
+The app intentionally does **not** use the released crates.io package. Its dependency chain is:
+
+```text
+Android app -> android-rust JNI crate -> native-demo-core -> ../../../cad-pose
+```
+
+Both Rust demo crates use local `path` dependencies. Rebuilding the APK therefore tests the
+current repository source on `main`, including changes that have not been published yet. This is
+the recommended way to validate a crate change on a physical device before tagging a release.
+
+## What this demo does
+
+This app demonstrates one narrow but important part of an AR pipeline: given a known physical
+target, estimate the camera's 6DoF pose relative to it and project CAD-space geometry into the
+live camera image.
+
+The green wireframe is an 80 mm cube drawn relative to the printed square. It is **not** an object
+placed freely in the room:
+
+1. Print `marker-80mm.svg` at exactly 100% and keep the entire dark square and white border visible.
+2. Point the camera at the marker. `SEARCHING` changes to `TRACKING MARKER`.
+3. Move the phone left, right, closer, or farther away while keeping the marker visible. The
+   cube should stay attached to the marker and expose the expected sides as the viewing angle changes.
+4. You cannot view "under" the marker. The cube extends from the marker's plane toward the camera.
+   Looking behind or underneath the paper is outside the demo's visible reference setup.
+5. Once the marker leaves the image, the status changes to `TRACKING VISUAL FALLBACK`. The
+   internal visual-inertial tracker may continue briefly, but it is only a relative fallback and
+   can drift. This does not create a persistent world map.
+
+The in-app guide can be hidden or shown by tapping the screen. Home/backgrounding the app resets
+tracking; reopening or returning to the app searches for the marker again.
+
+## What this demo is not
+
+- It is not ARCore, ARKit, Visual SLAM, or room mapping.
+- It does not reconstruct room surfaces or create a persistent coordinate system.
+- It does not provide occlusion, collision, lighting estimation for realistic rendering, or
+  arbitrary "tap to place" interaction.
+- It does not recognize a CAD part without a detector. Markerless initialization requires a
+  separate detector that returns stable 2D keypoints mapped to 3D CAD points.
+- It does not use Android's IMU samples or calibrated per-device camera intrinsics yet.
+
+Those capabilities belong in the consuming application and platform integrations. `cad-pose`
+provides the reusable geometry and optimization pieces: PnP initialization, CAD edge/pose
+refinement, filtering, VIO primitives, and projection into camera space.
+
+## Reading the overlay
+
+- `TRACKING MARKER`: the square is visible and supplies a direct metric pose reference.
+- `TRACKING VISUAL FALLBACK`: the session is continuing from visual motion without a currently
+  visible marker; position/orientation may drift.
+- `fit`: marker reprojection RMSE in pixels. Lower is better, but lighting and camera calibration
+  still affect accuracy.
+- `area`: projected marker area in pixels squared; a tiny value means the marker is too far or
+  unreliable.
+- `points` / `planes` / `light`: tracking diagnostics, not a complete room reconstruction.
+
 ## Build
 
 Requirements:
@@ -12,7 +71,7 @@ Requirements:
 - Android SDK 36 and NDK
 - JDK 17 (`JAVA_HOME` must point to it)
 - Rust with the Android targets installed
-- `- `cargo-ndk` 4.1 or newer on `PATH`
+- `cargo-ndk` 4.1 or newer on `PATH`
 
 On macOS the build script detects `~/Library/Android/sdk` and JDK 17 automatically. On
 Linux, set `ANDROID_HOME`/`ANDROID_SDK_ROOT` if the SDK is not in `~/Android/Sdk`.

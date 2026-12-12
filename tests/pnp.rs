@@ -68,7 +68,30 @@ fn ransac_special_cases_and_no_iterations_are_explicit() {
             ..RansacConfig::default()
         },
     );
-    assert_eq!(none, Err(PoseError::DegenerateGeometry));
+    assert!(matches!(
+        none,
+        Err(PoseError::InsufficientInliers { needed: 5, got: 0 })
+    ));
+}
+
+#[test]
+fn ransac_rejects_noise_without_a_consensus() {
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let (points, _, _) = correspondences(&camera);
+    let noise = [
+        [32.0, 44.0],
+        [570.0, 76.0],
+        [122.0, 421.0],
+        [488.0, 390.0],
+        [310.0, 28.0],
+        [76.0, 214.0],
+        [611.0, 276.0],
+    ];
+    let result = solve_pnp_ransac(&points, &noise, &camera, RansacConfig::default());
+    assert!(
+        matches!(result, Err(PoseError::InsufficientInliers { needed, got } ) if needed == 5 && got < 5),
+        "{result:?}"
+    );
 }
 
 #[test]

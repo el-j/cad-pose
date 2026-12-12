@@ -74,25 +74,32 @@ impl DemoTracker {
         );
         let camera = frame.camera();
         let state = camera.tracking_state();
+        let detected_marker = frame.detected_quads().first().copied();
+        let rendered_pose = detected_marker
+            .map(|marker| marker.pose)
+            .unwrap_or_else(|| camera.object_to_camera());
         let cube_px = if state == TrackingState::Tracking {
-            project_cube(camera.object_to_camera(), &intrinsics, self.marker_size_m)
+            project_cube(rendered_pose, &intrinsics, self.marker_size_m)
         } else {
             None
         };
 
-        let detected_marker = frame.detected_quads().first();
-        DemoFrame {
+        let demo_frame = DemoFrame {
             state,
             frame_width: width,
             frame_height: height,
             cube_px,
-            marker_detected: !frame.detected_quads().is_empty(),
+            marker_detected: detected_marker.is_some(),
             pose_rmse_px: detected_marker.map(|marker| marker.rmse_px),
             marker_area_px: detected_marker.map(|marker| marker.area_px),
             light: frame.light_estimate().pixel_intensity,
             point_count: frame.point_cloud().points.len(),
             plane_count: frame.detected_planes().len(),
+        };
+        if let Some(marker) = detected_marker {
+            self.session.lock_pose(marker.pose);
         }
+        demo_frame
     }
 }
 

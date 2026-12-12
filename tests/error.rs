@@ -17,6 +17,15 @@ fn all_pose_errors_have_stable_debug_clone_and_display_forms() {
         },
         PoseError::EmptyEdgeModel,
         PoseError::NoVisibleEdges,
+        PoseError::InsufficientMarkerlessCorrespondences { needed: 4, got: 3 },
+        PoseError::LowObjectConfidence {
+            got: 0.1,
+            min: 0.25,
+        },
+        PoseError::InsufficientInliers { needed: 5, got: 4 },
+        PoseError::DuplicateModelKeypoint { id: 7 },
+        PoseError::NonFiniteInput,
+        PoseError::InvalidIntrinsics,
     ];
     for error in errors {
         let cloned = error.clone();

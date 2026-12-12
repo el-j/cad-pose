@@ -63,6 +63,22 @@ pub enum PoseError {
         min: f32,
     },
 
+    /// RANSAC did not find enough mutually consistent correspondences for a trustworthy pose.
+    #[error("insufficient RANSAC inliers: need at least {needed}, got {got}")]
+    InsufficientInliers {
+        /// Minimum consensus size required by the RANSAC configuration.
+        needed: usize,
+        /// Largest consensus found.
+        got: usize,
+    },
+
+    /// A model keypoint ID occurred more than once with different 3D coordinates.
+    #[error("duplicate model keypoint id {id} has conflicting 3D coordinates")]
+    DuplicateModelKeypoint {
+        /// Conflicting semantic keypoint ID.
+        id: u32,
+    },
+
     /// An input coordinate was NaN, infinite or implausibly large (above 1e15).
     #[error("input contains a non-finite or out-of-range coordinate")]
     NonFiniteInput,

@@ -110,6 +110,9 @@ pub fn refine_edge_icp_with_config(
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
 ) -> Result<RefinedPose, PoseError> {
+    if !intrinsics.is_valid() {
+        return Err(PoseError::InvalidIntrinsics);
+    }
     if model.is_empty() {
         return Err(PoseError::EmptyEdgeModel);
     }

@@ -96,7 +96,9 @@ fn ar_session_lifecycle_quad_autolock_anchors_and_hit_test() {
     assert!(!frame.point_cloud().points.is_empty());
 
     // 6. Create & remove an Anchor.
-    let aid = session.create_anchor(hits[0].hit_pose);
+    let aid = session
+        .create_anchor(hits[0].hit_pose)
+        .expect("hit pose should be finite");
     let f2 = session.update(&img, w, h, 68_000_000, &k);
     assert_eq!(f2.anchors().len(), 1);
     assert_eq!(f2.anchors()[0].id, aid);
@@ -116,7 +118,9 @@ fn session_pause_configure_predict_lock_and_anchor_lifecycle_work_without_quad_d
         ..SessionConfig::default()
     });
 
-    let paused_id = session.create_anchor(pose);
+    let paused_id = session
+        .create_anchor(pose)
+        .expect("anchor pose should be finite");
     assert_eq!(
         session.predict_camera().tracking_state(),
         TrackingState::Paused
@@ -160,6 +164,50 @@ fn session_pause_configure_predict_lock_and_anchor_lifecycle_work_without_quad_d
         TrackingFailureReason::None
     );
     assert!(session.remove_anchor(paused_id));
+}
+
+#[test]
+fn invalid_intrinsics_and_anchor_poses_are_rejected() {
+    let mut session = ArSession::new(SessionConfig::default());
+    session.resume();
+    let invalid_pose =
+        Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(f32::NAN, 0.0, 1.0));
+    assert_eq!(
+        session.create_anchor(invalid_pose),
+        Err(cad_pose::PoseError::NonFiniteInput)
+    );
+
+    let invalid_camera = PinholeIntrinsics::new(0.0, 300.0, 160.0, 120.0, 320, 240);
+    let image = vec![128_u8; 320 * 240];
+    let frame = session.update(&image, 320, 240, 1, &invalid_camera);
+    assert_eq!(frame.camera().tracking_state(), TrackingState::Paused);
+    assert_eq!(
+        frame.camera().tracking_failure_reason(),
+        TrackingFailureReason::BadState
+    );
+    assert!(frame.hit_test(160.0, 120.0).is_empty());
+}
+
+#[test]
+fn vio_only_session_reports_feature_loss_on_blank_frames() {
+    let camera = PinholeIntrinsics::new(300.0, 300.0, 160.0, 120.0, 320, 240);
+    let mut session = ArSession::new(SessionConfig {
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        ..SessionConfig::default()
+    });
+    session.resume();
+    session.lock_pose(Pose6D::from_parts(
+        UnitQuaternion::identity(),
+        Vector3::new(0.0, 0.0, 0.8),
+    ));
+    let image = vec![128_u8; 320 * 240];
+    let frame = session.update(&image, 320, 240, 1, &camera);
+    assert_eq!(
+        frame.camera().tracking_failure_reason(),
+        TrackingFailureReason::InsufficientFeatures
+    );
+    assert_eq!(frame.camera().tracking_state(), TrackingState::Paused);
 }
 
 #[test]

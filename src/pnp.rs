@@ -84,6 +84,9 @@ pub struct RansacConfig {
     pub reprojection_threshold_px: f32,
     /// Deterministic PRNG seed. Default: `0x5EED_CAFE_1234_5678`.
     pub seed: u64,
+    /// Minimum consensus size required for `N > 4`. Four-point inputs still use the exact PnP
+    /// path; values below four are raised to four. Default: `5`.
+    pub min_inliers: usize,
 }
 
 impl Default for RansacConfig {
@@ -92,6 +95,7 @@ impl Default for RansacConfig {
             max_iterations: 100,
             reprojection_threshold_px: 4.0,
             seed: 0x5EED_CAFE_1234_5678,
+            min_inliers: 5,
         }
     }
 }
@@ -164,7 +168,12 @@ pub fn solve_pnp(
     best.ok_or(PoseError::DegenerateGeometry)
 }
 
-/// Robust 6DoF PnP with RANSAC outlier rejection followed by Levenberg–Marquardt polish on all inliers.
+/// Robust 6DoF PnP with RANSAC outlier rejection followed by Levenberg–Marquardt polish on all
+/// inliers.
+///
+/// A successful result must contain at least [`RansacConfig::min_inliers`] correspondences.
+/// Four-point inputs bypass RANSAC and use the exact PnP solver because no outlier consensus can
+/// be evaluated from a sample of four.
 pub fn solve_pnp_ransac(
     points_3d: &[[f32; 3]],
     points_2d: &[[f32; 2]],
@@ -186,7 +195,14 @@ pub fn solve_pnp_ransac(
         return solve_pnp(points_3d, points_2d, intrinsics);
     }
 
-    let thresh_sq = config.reprojection_threshold_px * config.reprojection_threshold_px;
+    let reprojection_threshold_px =
+        if config.reprojection_threshold_px.is_finite() && config.reprojection_threshold_px > 0.0 {
+            config.reprojection_threshold_px
+        } else {
+            RansacConfig::default().reprojection_threshold_px
+        };
+    let thresh_sq = reprojection_threshold_px * reprojection_threshold_px;
+    let required_inliers = config.min_inliers.max(4);
     let mut rng = SplitMix64(config.seed);
     let mut best_inliers: Vec<usize> = Vec::new();
     let mut best_pose = Pose6D::identity();
@@ -194,7 +210,8 @@ pub fn solve_pnp_ransac(
     let mut sub_3d = [[0.0_f32; 3]; 4];
     let mut sub_2d = [[0.0_f32; 2]; 4];
 
-    for _ in 0..config.max_iterations {
+    let mut iteration_limit = config.max_iterations;
+    for iteration in 0..config.max_iterations {
         let mut idx = [0usize; 4];
         for k in 0..4 {
             loop {
@@ -229,11 +246,26 @@ pub fn solve_pnp_ransac(
             if best_inliers.len() == n {
                 break;
             }
+            let inlier_ratio = (best_inliers.len() as f64 / n as f64).clamp(0.0, 1.0);
+            if inlier_ratio > 0.0 {
+                let sample_probability = inlier_ratio.powi(4);
+                if sample_probability < 1.0 {
+                    let needed =
+                        ((1.0 - 0.99_f64).ln() / (1.0 - sample_probability).ln()).ceil() as usize;
+                    iteration_limit = iteration_limit.min(needed.max(1));
+                }
+            }
+        }
+        if iteration + 1 >= iteration_limit {
+            break;
         }
     }
 
-    if best_inliers.len() < 4 {
-        return Err(PoseError::DegenerateGeometry);
+    if best_inliers.len() < required_inliers {
+        return Err(PoseError::InsufficientInliers {
+            needed: required_inliers,
+            got: best_inliers.len(),
+        });
     }
 
     let in_3d: Vec<[f32; 3]> = best_inliers.iter().map(|&i| points_3d[i]).collect();

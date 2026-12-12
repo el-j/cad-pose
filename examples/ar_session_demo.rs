@@ -144,12 +144,16 @@ fn main() {
         if !anchor_created && cam.tracking_state() == TrackingState::Tracking {
             let hits = frame.hit_test(160.0, 120.0);
             if let Some(hit) = hits.first() {
-                let id = session.create_anchor(hit.hit_pose);
-                println!(
-                    "  -> HitTest {:?} at {:.3} m -> created Anchor({:?})",
-                    hit.trackable, hit.distance, id
-                );
-                anchor_created = true;
+                match session.create_anchor(hit.hit_pose) {
+                    Ok(id) => {
+                        println!(
+                            "  -> HitTest {:?} at {:.3} m -> created Anchor({:?})",
+                            hit.trackable, hit.distance, id
+                        );
+                        anchor_created = true;
+                    }
+                    Err(error) => eprintln!("  -> could not create anchor: {error}"),
+                }
             }
         }
 

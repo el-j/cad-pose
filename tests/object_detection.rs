@@ -43,6 +43,32 @@ fn low_object_confidence_is_its_own_error() {
 }
 
 #[test]
+fn duplicate_model_keypoint_ids_are_rejected_before_pose_fitting() {
+    let camera = PinholeIntrinsics::new(500.0, 500.0, 320.0, 240.0, 640, 480);
+    let model = [
+        ModelKeypoint {
+            id: 7,
+            point: [0.0, 0.0, 0.0],
+        },
+        ModelKeypoint {
+            id: 7,
+            point: [0.1, 0.0, 0.0],
+        },
+    ];
+    let detection = ObjectDetection {
+        label: "part".into(),
+        confidence: 1.0,
+        bbox: [0.0; 4],
+        track_id: None,
+        keypoints: Vec::new(),
+    };
+    assert_eq!(
+        solve_markerless_pose(&detection, &model, &camera, MarkerlessConfig::default()),
+        Err(PoseError::DuplicateModelKeypoint { id: 7 })
+    );
+}
+
+#[test]
 fn markerless_solver_recovers_pose_from_named_keypoints() {
     let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
     let expected = Pose6D::from_parts(

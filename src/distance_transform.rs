@@ -14,11 +14,11 @@ pub struct DistanceFieldWorkspace {
     mag_sq: Vec<u32>,
     edges: Vec<u8>,
     tmp: Vec<f32>,
-    tmp_y: Vec<u16>,
+    tmp_y: Vec<u32>,
     dt_sq: Vec<f32>,
     dt: Vec<f32>,
-    nearest_x: Vec<u16>,
-    nearest_y: Vec<u16>,
+    nearest_x: Vec<u32>,
+    nearest_y: Vec<u32>,
     // 1D Felzenszwalb lower-envelope scratch buffers (length >= max(width, height) + 1).
     v: Vec<usize>,
     z: Vec<f32>,
@@ -74,10 +74,11 @@ impl DistanceFieldWorkspace {
             self.nearest_x.resize(n, 0);
             self.nearest_y.resize(n, 0);
         }
-        if self.v.len() < max_dim + 1 {
-            self.v.resize(max_dim + 1, 0);
-            self.z.resize(max_dim + 1, 0.0);
-            self.f.resize(max_dim + 1, 0.0);
+        let scratch_len = max_dim.saturating_add(1);
+        if self.v.len() < scratch_len {
+            self.v.resize(scratch_len, 0);
+            self.z.resize(scratch_len, 0.0);
+            self.f.resize(scratch_len, 0.0);
         }
     }
 
@@ -223,7 +224,7 @@ impl DistanceFieldWorkspace {
                 |y, val, argmin| {
                     let idx = y * width + x;
                     self.tmp[idx] = val;
-                    self.tmp_y[idx] = argmin as u16;
+                    self.tmp_y[idx] = argmin as u32;
                 },
             );
         }
@@ -239,7 +240,7 @@ impl DistanceFieldWorkspace {
                 |x, val, argmin| {
                     let idx = row + x;
                     self.dt_sq[idx] = val;
-                    self.nearest_x[idx] = argmin as u16;
+                    self.nearest_x[idx] = argmin as u32;
                     self.nearest_y[idx] = self.tmp_y[row + argmin];
                 },
             );
@@ -299,8 +300,8 @@ impl DistanceFieldWorkspace {
         let yi = v.floor() as usize;
         let idx = yi * w + xi;
         // Edge pixel centers sit at (nx + 0.5, ny + 0.5).
-        let ex = f32::from(self.nearest_x[idx]) + 0.5;
-        let ey = f32::from(self.nearest_y[idx]) + 0.5;
+        let ex = self.nearest_x[idx] as f32 + 0.5;
+        let ey = self.nearest_y[idx] as f32 + 0.5;
         let dx = u - ex;
         let dy = v - ey;
         let dist = (dx * dx + dy * dy).sqrt();

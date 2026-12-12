@@ -74,6 +74,25 @@ fn invalid_triangles_and_zero_budget_produce_empty_models() {
     assert!(zero_budget.is_empty());
 }
 
+#[test]
+fn hostile_edge_config_values_are_sanitized_and_bounded() {
+    let vertices = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let indices = [[0, 1, 2]];
+    let default = EdgeModel::from_triangles(&vertices, &indices, EdgeConfig::default());
+    let sanitized = EdgeModel::from_triangles(
+        &vertices,
+        &indices,
+        EdgeConfig {
+            crease_angle_deg: f32::NAN,
+            sample_spacing: -1.0,
+            max_points: usize::MAX,
+            include_boundaries: true,
+        },
+    );
+    assert_eq!(sanitized, default);
+    assert!(sanitized.len() <= 1 << 20);
+}
+
 /// Edge extraction must not depend on `HashMap` iteration order: the same mesh gives the same model,
 /// including *which* edges survive when `max_points` truncates.
 #[test]

@@ -6,10 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `RansacConfig::min_inliers`, returning `PoseError::InsufficientInliers` when no trustworthy
+  consensus is found, plus adaptive RANSAC iteration stopping (#13).
+- `PinholeIntrinsics::is_valid`, `VioConfig::min_tracked_features`, duplicate-keypoint and
+  insufficient-inlier error variants, and property-based hostile-input tests (#13-#16).
+- The Android demo's in-app usage guide and explicit marker-relative/visual-fallback states.
+
 ### Changed
 
 - Updated the native Android and Linux demos to v0.2 fit-quality reporting and added a runnable
   markerless detector-to-CAD example using `solve_markerless_pose_detailed`.
+- Android and Linux demos now consume `cad-pose` through local `path` dependencies and thus test
+  the checked-out source instead of the latest crates.io release.
+- **Breaking:** `ArSession::create_anchor` now returns `Result<AnchorId, PoseError>` and rejects
+  non-finite poses. `RansacConfig` and `VioConfig` gained consensus fields, so exhaustive struct
+  literals must use `..Default::default()` or fill the new fields.
+
+### Fixed
+
+- Reject conflicting duplicate CAD model keypoint IDs before markerless pose fitting (#16).
+- Bounded `EdgeConfig` point generation and sanitize NaN angles and invalid sample spacing (#14).
+- Widened distance-field nearest-edge coordinates to `u32`; invalid camera intrinsics no longer
+  become artificially large unprojection rays.
+- VIO-only sessions report `InsufficientFeatures` instead of claiming `Tracking` on blank frames;
+  non-finite anchors and invalid intrinsics are rejected.
+- The native demo reapplies a fresh fiducial pose whenever the marker is visible, limiting movement
+  to the explicit visual fallback used after the marker leaves view.
 
 ## [0.2.0] - 2026-12-12
 

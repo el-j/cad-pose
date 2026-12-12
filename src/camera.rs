@@ -31,6 +31,21 @@ pub struct PinholeIntrinsics {
 }
 
 impl PinholeIntrinsics {
+    /// Returns whether the camera model contains usable finite intrinsics.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.fx.is_finite()
+            && self.fy.is_finite()
+            && self.fx > 0.0
+            && self.fy > 0.0
+            && self.cx.is_finite()
+            && self.cy.is_finite()
+            && self.width > 0
+            && self.height > 0
+            && self.k1.is_finite()
+            && self.k2.is_finite()
+    }
+
     /// Creates an undistorted pinhole camera model.
     #[must_use]
     pub const fn new(fx: f32, fy: f32, cx: f32, cy: f32, width: u32, height: u32) -> Self {
@@ -83,6 +98,9 @@ impl PinholeIntrinsics {
     /// coordinate, or the result, is not finite.
     #[must_use]
     pub fn project(&self, p_cam: [f32; 3]) -> Option<[f32; 2]> {
+        if !self.is_valid() {
+            return None;
+        }
         // Written so NaN fails the comparison; also rejects an infinite `z` (which would silently
         // project to the principal point).
         if p_cam[2].is_nan() || p_cam[2] <= 1e-6 || !p_cam.iter().all(|v| v.is_finite()) {
@@ -106,11 +124,15 @@ impl PinholeIntrinsics {
     ///
     /// Nonzero `k1`/`k2` values are inverted with fixed-count Newton iterations. Ambiguous
     /// distortion models can have multiple inverse roots; callers should calibrate coefficients
-    /// whose forward mapping is monotonic over the camera field of view.
+    /// whose forward mapping is monotonic over the camera field of view. Invalid intrinsics return
+    /// a ray containing NaN values rather than a misleading ray through a clamped focal length.
     #[must_use]
     pub fn unproject(&self, uv: [f32; 2]) -> [f32; 3] {
-        let mut x = (uv[0] - self.cx) / self.fx.max(1e-6);
-        let mut y = (uv[1] - self.cy) / self.fy.max(1e-6);
+        if !self.is_valid() || !uv.iter().all(|value| value.is_finite()) {
+            return [f32::NAN; 3];
+        }
+        let mut x = (uv[0] - self.cx) / self.fx;
+        let mut y = (uv[1] - self.cy) / self.fy;
         let distorted_radius = x.hypot(y);
         if distorted_radius > 1e-9 && (self.k1 != 0.0 || self.k2 != 0.0) {
             let mut radius = distorted_radius;
