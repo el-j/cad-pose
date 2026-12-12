@@ -113,7 +113,7 @@ pub fn refine_edge_icp_with_config(
     if model.is_empty() {
         return Err(PoseError::EmptyEdgeModel);
     }
-    let expected = width * height;
+    let expected = width.saturating_mul(height);
     if gray_image.len() < expected {
         return Err(PoseError::ImageSizeMismatch {
             expected,

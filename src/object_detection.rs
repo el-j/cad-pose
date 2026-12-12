@@ -83,11 +83,47 @@ pub fn solve_markerless_pose(
     intrinsics: &PinholeIntrinsics,
     config: MarkerlessConfig,
 ) -> Result<PnpSolution, PoseError> {
+    solve_markerless_pose_detailed(detection, model_keypoints, intrinsics, config).map(|s| s.pnp)
+}
+
+/// A markerless pose together with how many correspondences it was fitted from.
+///
+/// `PnpSolution::rmse_px` is measured over inliers only, and a fit from exactly four points is
+/// exact, so a near-zero RMSE alone does not mean a good fit. Use [`Self::inlier_fraction`] too.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerlessSolution {
+    /// The PnP solution.
+    pub pnp: PnpSolution,
+    /// Detector/CAD keypoint pairs offered to the solver (after id join, confidence filter and
+    /// duplicate resolution).
+    pub correspondences: usize,
+}
+
+impl MarkerlessSolution {
+    /// Fraction of the offered correspondences that were inliers, in `0.0..=1.0`.
+    #[must_use]
+    pub fn inlier_fraction(&self) -> f32 {
+        if self.correspondences == 0 {
+            0.0
+        } else {
+            self.pnp.inliers as f32 / self.correspondences as f32
+        }
+    }
+}
+
+/// Like [`solve_markerless_pose`], but also reports the number of correspondences used.
+pub fn solve_markerless_pose_detailed(
+    detection: &ObjectDetection,
+    model_keypoints: &[ModelKeypoint],
+    intrinsics: &PinholeIntrinsics,
+    config: MarkerlessConfig,
+) -> Result<MarkerlessSolution, PoseError> {
     let min_object_confidence = config.min_object_confidence.clamp(0.0, 1.0);
-    if detection.confidence < min_object_confidence {
-        return Err(PoseError::InsufficientMarkerlessCorrespondences {
-            needed: config.min_correspondences.max(4),
-            got: 0,
+    // `!(a >= b)` so a NaN confidence is rejected rather than slipping through.
+    if detection.confidence.is_nan() || detection.confidence < min_object_confidence {
+        return Err(PoseError::LowObjectConfidence {
+            got: detection.confidence,
+            min: min_object_confidence,
         });
     }
 
@@ -97,7 +133,8 @@ pub fn solve_markerless_pose(
         .collect();
     let mut detected_by_id: HashMap<u32, DetectedKeypoint> = HashMap::new();
     for keypoint in &detection.keypoints {
-        if keypoint.confidence < config.min_keypoint_confidence.clamp(0.0, 1.0)
+        if keypoint.confidence.is_nan()
+            || keypoint.confidence < config.min_keypoint_confidence.clamp(0.0, 1.0)
             || !keypoint.pixel.iter().all(|value| value.is_finite())
         {
             continue;
@@ -112,9 +149,14 @@ pub fn solve_markerless_pose(
             .or_insert(*keypoint);
     }
 
+    // Fixed order (by keypoint id): HashMap iteration is random per instance and would make the
+    // solve (RANSAC sampling, float summation) differ between identical calls.
+    let mut detected_sorted: Vec<(u32, DetectedKeypoint)> = detected_by_id.into_iter().collect();
+    detected_sorted.sort_unstable_by_key(|(id, _)| *id);
+
     let mut points_3d = Vec::new();
     let mut points_2d = Vec::new();
-    for (id, point_2d) in detected_by_id {
+    for (id, point_2d) in detected_sorted {
         if let Some(point_3d) = model_by_id.get(&id) {
             points_3d.push(*point_3d);
             points_2d.push(point_2d.pixel);
@@ -128,11 +170,16 @@ pub fn solve_markerless_pose(
             got: points_3d.len(),
         });
     }
-    if points_3d.len() == needed {
-        solve_pnp(&points_3d, &points_2d, intrinsics)
+    let correspondences = points_3d.len();
+    let pnp = if correspondences == needed {
+        solve_pnp(&points_3d, &points_2d, intrinsics)?
     } else {
-        solve_pnp_ransac(&points_3d, &points_2d, intrinsics, config.ransac)
-    }
+        solve_pnp_ransac(&points_3d, &points_2d, intrinsics, config.ransac)?
+    };
+    Ok(MarkerlessSolution {
+        pnp,
+        correspondences,
+    })
 }
 
 #[cfg(test)]

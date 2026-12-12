@@ -52,8 +52,17 @@ impl PoseSmoother {
     }
 
     /// Feeds a new pose measurement and returns the smoothed pose.
+    ///
+    /// A non-finite measurement is ignored and the last smoothed pose (identity if none) is returned.
     #[must_use]
     pub fn update(&mut self, measured: Pose6D) -> Pose6D {
+        // A single NaN would otherwise poison the state forever (every later blend stays NaN):
+        // hold the last good pose instead.
+        let finite = measured.translation.iter().all(|v| v.is_finite())
+            && measured.rotation.coords.iter().all(|v| v.is_finite());
+        if !finite {
+            return self.current.unwrap_or_else(Pose6D::identity);
+        }
         let Some(prev) = self.current else {
             self.current = Some(measured);
             return measured;

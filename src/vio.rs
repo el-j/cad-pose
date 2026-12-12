@@ -63,6 +63,15 @@ impl ImuAttitudeTracker {
         }
         let dt = ((sample.timestamp_ns - prev_ns) as f64 * 1e-9).clamp(0.0, 0.1) as f32;
         self.last_timestamp_ns = Some(sample.timestamp_ns);
+        // A non-finite sample would turn the orientation into NaN for good: skip it.
+        if !sample
+            .gyro_rad_s
+            .iter()
+            .chain(&sample.accel_m_s2)
+            .all(|v| v.is_finite())
+        {
+            return;
+        }
 
         let w = Vector3::from(sample.gyro_rad_s);
         let dq = UnitQuaternion::from_scaled_axis(w * dt);

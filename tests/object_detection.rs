@@ -24,6 +24,25 @@ fn markerless_solver_rejects_bbox_only_detection() {
 }
 
 #[test]
+fn low_object_confidence_is_its_own_error() {
+    let camera = PinholeIntrinsics::new(500.0, 500.0, 320.0, 240.0, 640, 480);
+    let detection = ObjectDetection {
+        label: "part".into(),
+        confidence: 0.1,
+        bbox: [0.0; 4],
+        track_id: None,
+        keypoints: Vec::new(),
+    };
+    let err =
+        solve_markerless_pose(&detection, &[], &camera, MarkerlessConfig::default()).unwrap_err();
+    assert!(
+        matches!(err, PoseError::LowObjectConfidence { got, min } if got == 0.1 && min == 0.25),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("confidence"));
+}
+
+#[test]
 fn markerless_solver_recovers_pose_from_named_keypoints() {
     let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
     let expected = Pose6D::from_parts(
@@ -72,4 +91,121 @@ fn markerless_solver_recovers_pose_from_named_keypoints() {
         solve_markerless_pose(&detection, &model, &camera, MarkerlessConfig::default()).unwrap();
     assert!(solved.pose.translation_error(&expected) < 1e-3);
     assert!(solved.pose.rotation_error_rad(&expected).to_degrees() < 0.1);
+}
+
+/// Identical inputs must give an identical solution; correspondences used to be gathered in
+/// `HashMap` order, which changed RANSAC sampling and float summation between calls.
+#[test]
+fn markerless_solution_is_identical_across_repeated_calls() {
+    use cad_pose::{
+        DetectedKeypoint, MarkerlessConfig, ModelKeypoint, ObjectDetection, PinholeIntrinsics,
+        Pose6D, solve_markerless_pose,
+    };
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let pose = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+        Vector3::new(0.03, -0.02, 1.2),
+    );
+    let model: Vec<ModelKeypoint> = (0..9u32)
+        .map(|i| ModelKeypoint {
+            id: i * 7 + 1,
+            point: [
+                (i % 3) as f32 * 0.1 - 0.1,
+                (i / 3) as f32 * 0.1 - 0.1,
+                (i % 2) as f32 * 0.08,
+            ],
+        })
+        .collect();
+    let keypoints: Vec<DetectedKeypoint> = model
+        .iter()
+        .enumerate()
+        .map(|(n, k)| {
+            let p = camera.project(pose.transform_point(k.point)).unwrap();
+            // Deterministic jitter plus one gross outlier so RANSAC is exercised.
+            let j = ((n * 37 % 11) as f32 - 5.0) * 0.15;
+            let out = if n == 4 { 40.0 } else { 0.0 };
+            DetectedKeypoint {
+                id: k.id,
+                pixel: [p[0] + j + out, p[1] - j],
+                confidence: 0.9,
+            }
+        })
+        .collect();
+    let det = ObjectDetection {
+        label: "x".into(),
+        confidence: 0.9,
+        bbox: [0.0, 0.0, 640.0, 480.0],
+        track_id: None,
+        keypoints,
+    };
+    let first = solve_markerless_pose(&det, &model, &camera, MarkerlessConfig::default()).unwrap();
+    for _ in 0..25 {
+        let again =
+            solve_markerless_pose(&det, &model, &camera, MarkerlessConfig::default()).unwrap();
+        assert_eq!(again.rmse_px.to_bits(), first.rmse_px.to_bits());
+        assert_eq!(again.inliers, first.inliers);
+        assert_eq!(again.pose.translation, first.pose.translation);
+        assert_eq!(again.pose.rotation.coords, first.pose.rotation.coords);
+    }
+}
+
+/// Four arbitrary pixels fit exactly (RMSE ~ 0); the correspondence count is what exposes it.
+#[test]
+fn detailed_solution_reports_correspondences_so_garbage_fits_are_detectable() {
+    use cad_pose::{DetectedKeypoint, solve_markerless_pose_detailed};
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let pose = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+        Vector3::new(0.03, -0.02, 1.2),
+    );
+    let model: Vec<ModelKeypoint> = (0..6u32)
+        .map(|i| ModelKeypoint {
+            id: i,
+            point: [
+                (i % 3) as f32 * 0.1 - 0.1,
+                (i / 3) as f32 * 0.1 - 0.05,
+                (i % 2) as f32 * 0.08,
+            ],
+        })
+        .collect();
+    let det = |pixels: Vec<[f32; 2]>| ObjectDetection {
+        label: "x".into(),
+        confidence: 0.9,
+        bbox: [0.0, 0.0, 640.0, 480.0],
+        track_id: None,
+        keypoints: pixels
+            .into_iter()
+            .enumerate()
+            .map(|(i, pixel)| DetectedKeypoint {
+                id: i as u32,
+                pixel,
+                confidence: 0.9,
+            })
+            .collect(),
+    };
+    // Random-looking pixels, exactly four of them.
+    let garbage = det(vec![
+        [100.0, 400.0],
+        [500.0, 90.0],
+        [330.0, 260.0],
+        [40.0, 30.0],
+    ]);
+    let s = solve_markerless_pose_detailed(&garbage, &model, &camera, MarkerlessConfig::default());
+    let s = s.expect("four non-collinear pixels always produce some fit");
+    {
+        assert_eq!(s.correspondences, 4);
+        assert_eq!(s.pnp.inliers, 4);
+    }
+    // Six real points, two of them gross outliers.
+    let mut px: Vec<[f32; 2]> = model
+        .iter()
+        .map(|k| camera.project(pose.transform_point(k.point)).unwrap())
+        .collect();
+    px[1] = [px[1][0] + 90.0, px[1][1] - 70.0];
+    px[4] = [px[4][0] - 80.0, px[4][1] + 95.0];
+    let s = solve_markerless_pose_detailed(&det(px), &model, &camera, MarkerlessConfig::default())
+        .unwrap();
+    assert_eq!(s.correspondences, 6);
+    assert_eq!(s.pnp.inliers, 4);
+    assert!((s.inlier_fraction() - 4.0 / 6.0).abs() < 1e-6);
 }

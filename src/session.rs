@@ -547,7 +547,15 @@ impl ArSession {
     }
 
     /// Manually initializes/locks tracking to `initial_pose` (e.g., from Ghost-Match alignment).
+    ///
+    /// A pose with any non-finite component is ignored (the session keeps its previous state): a
+    /// NaN pose would otherwise propagate into every rendered matrix and never recover.
     pub fn lock_pose(&mut self, initial_pose: Pose6D) {
+        let finite = initial_pose.translation.iter().all(|v| v.is_finite())
+            && initial_pose.rotation.coords.iter().all(|v| v.is_finite());
+        if !finite {
+            return;
+        }
         self.pose = initial_pose;
         self.locked = true;
         self.failure_reason = TrackingFailureReason::None;
