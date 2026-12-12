@@ -18,7 +18,7 @@ glam = ["dep:glam"]
 serde = ["dep:serde", "nalgebra/serde-serialize"]
 
 [dependencies]
-nalgebra = "0.33"
+nalgebra = "0.35"
 thiserror = "2"
 glam = { version = "0.34", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
