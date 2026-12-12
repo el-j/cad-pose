@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- Pure-Rust camera pose, pinhole projection, and coordinate conversion primitives.
+- Triangle-mesh edge extraction and reusable pose-alignment workspaces.
+- PnP, RANSAC-PnP, and planar quadrilateral pose solvers.
+- Sobel/NMS edge detection, Euclidean distance transform, and robust `SE(3)` Edge-ICP.
+- Quad detection, visual-inertial odometry, IMU attitude tracking, and pose smoothing.
+- AR-style session, camera, frame, hit testing, plane, point-cloud, light estimate, and anchor APIs.
+- Optional `glam` and `serde` integrations.
+- Deterministic integration tests and runnable synthetic examples.
+- Native Android CameraX/JNI and Linux V4L2 applications using live room camera tracking.
+
+[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/el-j/cad-pose/releases/tag/v0.1.0

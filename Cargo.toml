@@ -6,10 +6,12 @@ rust-version = "1.85"
 license = "Apache-2.0"
 description = "Pure-Rust 3D CAD model-based 6DoF pose tracking: EPnP, O(N) Distance Transform, and Huber-weighted SE(3) Edge-ICP with zero C/C++ dependencies"
 repository = "https://github.com/el-j/cad-pose"
+homepage = "https://github.com/el-j/cad-pose"
 documentation = "https://docs.rs/cad-pose"
 readme = "README.md"
 keywords = ["ar", "computer-vision", "pnp", "icp", "pose-estimation"]
 categories = ["computer-vision", "graphics", "mathematics", "robotics"]
+exclude = ["/apps", "/.github"]
 
 [features]
 default = ["glam"]
@@ -31,3 +33,7 @@ all = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

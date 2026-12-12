@@ -303,22 +303,24 @@ impl VisualInertialTracker {
                 hh,
                 pt,
                 init_guess,
-            ) && let Some(back_pt) = track_klt_pyramid(
-                gray,
-                &self.curr_half,
-                &self.prev_gray,
-                &self.prev_half,
-                width,
-                height,
-                hw,
-                hh,
-                curr_pt,
-                pt,
             ) {
-                let err_sq = (back_pt[0] - pt[0]).powi(2) + (back_pt[1] - pt[1]).powi(2);
-                if err_sq <= fb_sq {
-                    pairs.push((pt, curr_pt));
-                    kept.push(curr_pt);
+                if let Some(back_pt) = track_klt_pyramid(
+                    gray,
+                    &self.curr_half,
+                    &self.prev_gray,
+                    &self.prev_half,
+                    width,
+                    height,
+                    hw,
+                    hh,
+                    curr_pt,
+                    pt,
+                ) {
+                    let err_sq = (back_pt[0] - pt[0]).powi(2) + (back_pt[1] - pt[1]).powi(2);
+                    if err_sq <= fb_sq {
+                        pairs.push((pt, curr_pt));
+                        kept.push(curr_pt);
+                    }
                 }
             }
         }

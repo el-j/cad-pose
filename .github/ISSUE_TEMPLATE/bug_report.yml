@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a reproducible incorrect behavior or regression.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include credentials, private imagery, CAD models, or security vulnerabilities. Security reports belong in the repository's private vulnerability-reporting flow.
+  - type: input
+    id: version
+    attributes:
+      label: cad-pose version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version
+      description: Output of `rustc --version`.
+      placeholder: "rustc 1.85.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and target
+      placeholder: "macOS aarch64, Linux x86_64, wasm32..."
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Feature and runtime configuration
+      description: Include enabled features, image dimensions, coordinate units, intrinsics, and relevant algorithm configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include exact errors and measured numerical differences where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Provide deterministic Rust code or the most relevant synthetic data. Redact private data.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Logs, screenshots, trajectories, or steps already attempted.

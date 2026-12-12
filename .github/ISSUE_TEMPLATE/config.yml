@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: API documentation
+    url: https://docs.rs/cad-pose
+    about: Review the public API, configuration types, and function documentation.
+  - name: Security vulnerability
+    url: https://github.com/el-j/cad-pose/security/policy
+    about: Report suspected vulnerabilities privately instead of opening a public issue.

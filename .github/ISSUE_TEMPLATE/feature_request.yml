@@ -1,0 +1,35 @@
+name: Feature request
+description: Propose an API, algorithm, platform, or workflow improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to accomplish, and what is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired API or behavior. Include pseudo-code if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing APIs, workarounds, or other design options you considered.
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility and impact
+      description: Note any breaking API, dependency, allocation, performance, or platform impact.
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to help implement and test this proposal.

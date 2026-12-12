@@ -68,10 +68,10 @@ pub fn solve_pnp(
     if let Some(p) = init_planar_pnp(points_3d, points_2d, intrinsics) {
         candidates.push(p);
     }
-    if points_3d.len() >= 6
-        && let Some(p) = init_dlt_pnp(points_3d, points_2d, intrinsics)
-    {
-        candidates.push(p);
+    if points_3d.len() >= 6 {
+        if let Some(p) = init_dlt_pnp(points_3d, points_2d, intrinsics) {
+            candidates.push(p);
+        }
     }
     if candidates.is_empty() {
         // Fallback: centroid-aligned front-facing seed for LM.
@@ -89,14 +89,14 @@ pub fn solve_pnp(
     let mut best: Option<PnpSolution> = None;
     for init in candidates {
         let refined = refine_pnp_lm(points_3d, points_2d, intrinsics, init, 30);
-        if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &refined)
-            && best.is_none_or(|b| rmse < b.rmse_px)
-        {
-            best = Some(PnpSolution {
-                pose: refined,
-                rmse_px: rmse,
-                inliers: points_3d.len(),
-            });
+        if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &refined) {
+            if best.is_none_or(|b| rmse < b.rmse_px) {
+                best = Some(PnpSolution {
+                    pose: refined,
+                    rmse_px: rmse,
+                    inliers: points_3d.len(),
+                });
+            }
         }
     }
 
@@ -313,11 +313,12 @@ fn init_epnp(
         if cc.iter().map(|p| p.z).sum::<f32>() <= 0.0 {
             continue;
         }
-        if let Some(pose) = kabsch_align(&cw, &cc)
-            && let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &pose)
-            && best.is_none_or(|(b, _)| rmse < b)
-        {
-            best = Some((rmse, pose));
+        if let Some(pose) = kabsch_align(&cw, &cc) {
+            if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &pose) {
+                if best.is_none_or(|(b, _)| rmse < b) {
+                    best = Some((rmse, pose));
+                }
+            }
         }
     }
     best.map(|(_, p)| p)

@@ -1,58 +1,173 @@
 # cad-pose
 
-**Pure-Rust 3D CAD model-based 6DoF pose tracking** — zero C/C++ dependencies, zero OpenCV, zero CMake, `#![forbid(unsafe_code)]`.
+[![CI](https://github.com/el-j/cad-pose/actions/workflows/ci.yml/badge.svg)](https://github.com/el-j/cad-pose/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/cad-pose.svg)](https://crates.io/crates/cad-pose)
+[![Documentation](https://docs.rs/cad-pose/badge.svg)](https://docs.rs/cad-pose)
+[![License](https://img.shields.io/crates/l/cad-pose.svg)](LICENSE)
 
-`cad-pose` aligns known 3D triangle meshes to live grayscale camera frames in real time. It is designed for Augmented Reality (AR), robotics manipulation, and industrial inspection on mobile ARM, desktop, and embedded targets.
+Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no OpenCV, no CMake, and no unsafe code.
 
-## Features
+`cad-pose` aligns known triangle meshes and fiducial markers to grayscale camera frames. It is aimed at AR, robotics, inspection, and prototyping on desktop, mobile ARM, and other Rust-capable targets.
 
-- **Crease & Silhouette Edge Extraction (`EdgeModel`):** Samples sharp dihedral edges ($\theta > \theta_{\text{crease}}$) and boundary edges from any triangle mesh, retaining adjacent face normals for fast runtime visibility and silhouette culling.
-- **Pure-Rust 6DoF PnP (`solve_pnp`, `solve_pnp_ransac`, `solve_planar_quad`):** True 4-control-point EPnP, planar homography, and DLT via `nalgebra` SVD followed by Levenberg–Marquardt reprojection refinement.
-- **Pure-Rust Fiducial Quad Detector (`detect_quads`, `detect_and_solve_quads`):** Integral-image adaptive thresholding, connected-component convex hull fitting, and sub-pixel edge-line intersection for instant marker-based cold-start lock under uneven lighting.
-- **Pure-Rust 6DoF Visual-Inertial Odometry (`VisualInertialTracker`, `ImuAttitudeTracker`):** Grid-bucketed Shi-Tomasi corners, 2-level pyramidal Lucas–Kanade (KLT) optical flow with forward–backward outlier rejection, 200 Hz IMU attitude tracking, and IMU-derotated Huber 3D translation estimation.
-- **Zero-Allocation Sobel + 1px NMS + $O(N)$ Euclidean Distance Transform:** Felzenszwalb & Huttenlocher separable distance transform with adaptive thresholding and exact nearest-edge coordinates inside a reusable `AlignerWorkspace`.
-- **Huber/Cauchy-Weighted $\mathrm{SE}(3)$ Edge-ICP (`refine_edge_icp`):** Coarse-to-fine analytical Lie-algebra Gauss–Newton / Levenberg–Marquardt refinement that naturally rejects partial occlusions (hands, tools, reflections) in a few milliseconds with zero per-frame heap allocations.
-- **Adaptive $\mathrm{SE}(3)$ Pose Smoother (`PoseSmoother`):** Smooths 6DoF poses (`SLERP` + `LERP`) without noticeable lag.
+> [!NOTE]
+> The crate is currently at the `0.1.x` maturity level. Its APIs and numerical behavior may still evolve, so pin a compatible version and validate accuracy against your camera, model scale, and operating conditions before production use.
 
-## Quick Example (ARCore-Style Session API)
+## What it provides
+
+- **Model preparation:** extract crease, silhouette, and boundary samples from triangle meshes.
+- **Pose initialization:** EPnP, RANSAC-PnP, planar quadrilateral solving, and pure-Rust fiducial quad detection.
+- **Pose refinement:** reusable edge workspaces, Sobel/NMS, an exact `O(N)` Euclidean distance transform, and Huber/Cauchy-weighted `SE(3)` refinement.
+- **Visual-inertial tracking:** Shi-Tomasi feature detection, pyramidal Lucas-Kanade flow, forward-backward rejection, and IMU attitude/translation estimation.
+- **High-level AR session:** lifecycle, tracking state, camera prediction, light estimate, point cloud, plane detection, hit testing, and anchors.
+- **Interop:** optional `glam` matrix conversion and optional `serde` support.
+
+## Install
+
+```bash
+cargo add cad-pose
+```
+
+The minimum supported Rust version is **1.85**.
+
+## Quick start
+
+This is the smallest useful pose-estimation flow: known 3D points, matching image pixels, and calibrated intrinsics.
 
 ```rust
-use cad_pose::{ArSession, EdgeConfig, EdgeModel, SessionConfig, TrackingState};
+use cad_pose::{PinholeIntrinsics, solve_pnp};
+
+fn main() -> Result<(), cad_pose::PoseError> {
+    let intrinsics = PinholeIntrinsics::new(
+        600.0, 600.0, 320.0, 240.0, 640, 480,
+    );
+
+    let points_3d = [
+        [-0.15, -0.10, -0.05],
+        [ 0.15, -0.10,  0.02],
+        [ 0.14,  0.12, -0.04],
+        [-0.12,  0.11,  0.06],
+    ];
+    let points_2d = [
+        [214.12, 169.41],
+        [417.83, 174.78],
+        [417.67, 323.72],
+        [245.00, 308.75],
+    ];
+
+    let solution = solve_pnp(&points_3d, &points_2d, &intrinsics)?;
+    println!("Pose: {:?}", solution.pose);
+    println!("Reprojection RMSE: {:.3} px", solution.rmse_px);
+    Ok(())
+}
+```
+
+## Runnable source examples
+
+The published crate includes complete, executable examples:
+
+| Example | Purpose | Run |
+| --- | --- | --- |
+| [`pnp_and_quad.rs`](examples/pnp_and_quad.rs) | EPnP, RANSAC-PnP, and planar fiducial pose | `cargo run --release --example pnp_and_quad` |
+| [`synthetic_track.rs`](examples/synthetic_track.rs) | Synthetic mesh rendering plus Edge-ICP refinement | `cargo run --release --example synthetic_track` |
+| [`ar_session_demo.rs`](examples/ar_session_demo.rs) | AR-session lifecycle, quad lock, VIO, light estimate, point cloud, planes, hit test, and anchors | `cargo run --release --example ar_session_demo` |
+
+The examples are also built by CI with all targets, so they remain usable as the API changes.
+
+## Native AR demo apps
+
+For a real camera workflow, the repository includes native demo applications for:
+
+- **Android:** CameraX preview and Rust/JNI tracking overlay.
+- **Linux:** V4L2 webcam and native Rust framebuffer overlay.
+
+Both apps use the same `ArSession` bridge, detect a printable 80 mm fiducial, and render a pose-locked wireframe cube. See the [native app guide](https://github.com/el-j/cad-pose/tree/main/apps) and print the [80 mm marker](https://github.com/el-j/cad-pose/blob/main/apps/marker-80mm.svg) at 100% scale.
+
+The `apps/` tree is intentionally excluded from the small crates.io package; it remains available in the GitHub source repository as a full-system integration example.
+
+## Choosing an API level
+
+### High-level tracking session
+
+Use [`ArSession`](https://docs.rs/cad-pose/latest/cad_pose/struct.ArSession.html) when you want camera-loop lifecycle management and AR-facing state:
+
+```rust
+use cad_pose::{ArSession, SessionConfig, TrackingState};
 
 let mut session = ArSession::new(SessionConfig {
     enable_quad_detection: true,
     ..SessionConfig::default()
 });
-session.set_cad_model(EdgeModel::from_triangles(&vertices, &indices, EdgeConfig::default()));
 session.resume();
 
-// Inside your camera / render loop:
+// Supply grayscale camera frames in the usual camera/render loop.
 session.push_imu(imu_sample);
 let frame = session.update(&gray_frame, width, height, timestamp_ns, &intrinsics);
 
 if frame.camera().tracking_state() == TrackingState::Tracking {
     let view = frame.camera().view_matrix();
-    let proj = frame.camera().projection_matrix(0.05, 50.0);
-    for hit in frame.hit_test(screen_x, screen_y) {
-        let anchor_id = session.create_anchor(hit.hit_pose);
-        // render 3D overlays anchored in world space...
-    }
+    let projection = frame.camera().projection_matrix(0.05, 50.0);
+    // Render overlays, run hit tests, and create anchors.
+    let _ = (view, projection);
 }
 ```
 
-### Low-Level Building Blocks
+### Low-level building blocks
 
-All primitives (`solve_pnp`, `solve_pnp_ransac`, `solve_planar_quad`, `detect_and_solve_quads`, `VisualInertialTracker`, `refine_edge_icp`, `PoseSmoother`) are also exported directly for custom CV and robotics pipelines.
+Use the individual modules when you already own tracking state and frame scheduling:
 
-## Coordinate System
+- [`solve_pnp`](https://docs.rs/cad-pose/latest/cad_pose/fn.solve_pnp.html), `solve_pnp_ransac`, and `solve_planar_quad`
+- `detect_quads` and `detect_and_solve_quads`
+- `EdgeModel` and `refine_edge_icp`
+- `VisualInertialTracker` and `ImuAttitudeTracker`
+- `PoseSmoother`
 
-`cad-pose` uses a standard **right-handed optical camera frame**:
-- `+X` right, `+Y` down, `+Z` forward (into the scene).
-- `Pose6D` transforms points from **object space** into **camera optical space**: $p_{\text{cam}} = R \cdot p_{\text{obj}} + t$.
-- Units are unit-agnostic (typically **meters**).
+See the [crate API documentation](https://docs.rs/cad-pose) for complete configuration and error types.
 
-## License & Attribution
+## Features
 
-Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
+| Feature | Default | Description |
+| --- | --- | --- |
+| `glam` | yes | `Pose6D` conversion to and from `glam::Mat4` |
+| `serde` | no | Serialization for supported data and session types |
 
-Per Section 4(d) of Apache-2.0, distributions and derivative works must retain the attribution in [NOTICE](NOTICE) (crediting `cad-pose` / Repair Garage 3D).
+For a dependency-light nalgebra-only build:
+
+```bash
+cargo add cad-pose --no-default-features
+```
+
+## Inputs and coordinate conventions
+
+- Grayscale frames are row-major `&[u8]` buffers with the supplied width and height.
+- Camera coordinates are right-handed: `+X` right, `+Y` down, and `+Z` forward into the scene.
+- `Pose6D` maps object space to camera optical space: `p_camera = R * p_object + t`.
+- Units are scale-dependent and must be consistent across model coordinates, translation, and marker dimensions; meters are recommended.
+- Camera intrinsics must describe the supplied image dimensions.
+
+## Correctness and performance
+
+`cargo test` covers:
+
+- Exact distance-transform behavior.
+- Four-point and RANSAC PnP recovery.
+- Planar quad and fiducial detection.
+- Edge-ICP convergence, noise, clutter, and partial occlusion.
+- Visual-inertial tracking.
+- AR-session state, hit testing, planes, point clouds, and anchors.
+
+The integration tests use deterministic synthetic frames, making the validation reproducible without camera hardware. Performance still depends on image size, sampled edge count, CPU, compiler profile, and scene conditions. Benchmark your target workload with `--release`.
+
+## Project standards
+
+- [Contributing guide](CONTRIBUTING.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Security policy](SECURITY.md)
+- [Support guide](SUPPORT.md)
+- [Changelog](CHANGELOG.md)
+- [Release process](RELEASING.md)
+
+## License and attribution
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Distributions and derivative works must retain the attribution in [NOTICE](NOTICE), crediting `cad-pose`, `el-j`, and the Repair Garage 3D contributors as described there.

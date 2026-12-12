@@ -1,0 +1,14 @@
+[package]
+name = "cad-pose-linux-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+cad-pose-native-demo-core = { path = "../native-demo-core" }
+minifb = "0.29.1"
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

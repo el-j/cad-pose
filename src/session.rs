@@ -628,10 +628,10 @@ impl ArSession {
         } else {
             Vec::new()
         };
-        if !self.locked
-            && let Some(first) = detected_quads.first()
-        {
-            self.lock_pose(first.pose);
+        if !self.locked {
+            if let Some(first) = detected_quads.first() {
+                self.lock_pose(first.pose);
+            }
         }
 
         if !self.locked {
@@ -650,10 +650,11 @@ impl ArSession {
 
         // 4. Optional CAD Edge-ICP refinement to eliminate long-term drift.
         let mut icp_result = None;
-        if self.config.enable_edge_icp
-            && let Some(model) = &self.cad_model
-            && !model.is_empty()
-        {
+        let model = self
+            .cad_model
+            .as_ref()
+            .filter(|model| self.config.enable_edge_icp && !model.is_empty());
+        if let Some(model) = model {
             match refine_edge_icp_with_config(
                 model,
                 gray,

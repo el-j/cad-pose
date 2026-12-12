@@ -1,0 +1,34 @@
+name: Question / integration help
+description: Ask how to use or integrate cad-pose.
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: Please review the README, examples, docs.rs, and support guide before filing a question.
+  - type: input
+    id: version
+    attributes:
+      label: cad-pose and Rust versions
+      placeholder: "cad-pose 0.1.0, rustc 1.85.0"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and configuration
+      description: Include target platform, features, frame dimensions, coordinate units, and camera setup. Do not include private data.
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What are you trying to build, and what did you already try?
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Minimal code
+      render: rust
