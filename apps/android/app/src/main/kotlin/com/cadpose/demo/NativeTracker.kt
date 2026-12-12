@@ -9,7 +9,8 @@ object NativeTracker {
      * JNI result layout:
      * 0 state (1 tracked, -1 not tracked), 1 frame width, 2 frame height,
      * 3 marker detected (0/1), 4 point count, 5 plane count, 6 light,
-     * then 16 x/y projected cube values at indices 7..22.
+     * 16 x/y projected cube values at indices 7..22, 23 pose RMSE in px,
+     * and 24 marker area in px^2. Quality values are NaN when unavailable.
      */
     @JvmStatic
     external fun nativeCreate(markerSize: Float): Long

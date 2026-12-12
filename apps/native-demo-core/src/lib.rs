@@ -7,6 +7,8 @@ pub struct DemoFrame {
     pub frame_height: u32,
     pub cube_px: Option<[[f32; 2]; 8]>,
     pub marker_detected: bool,
+    pub pose_rmse_px: Option<f32>,
+    pub marker_area_px: Option<f32>,
     pub light: f32,
     pub point_count: usize,
     pub plane_count: usize,
@@ -78,12 +80,15 @@ impl DemoTracker {
             None
         };
 
+        let detected_marker = frame.detected_quads().first();
         DemoFrame {
             state,
             frame_width: width,
             frame_height: height,
             cube_px,
             marker_detected: !frame.detected_quads().is_empty(),
+            pose_rmse_px: detected_marker.map(|marker| marker.rmse_px),
+            marker_area_px: detected_marker.map(|marker| marker.area_px),
             light: frame.light_estimate().pixel_intensity,
             point_count: frame.point_cloud().points.len(),
             plane_count: frame.detected_planes().len(),
@@ -151,5 +156,7 @@ mod tests {
         assert_eq!(frame.state, TrackingState::Tracking);
         assert!(frame.marker_detected);
         assert!(frame.cube_px.is_some());
+        assert!(frame.pose_rmse_px.is_some());
+        assert!(frame.marker_area_px.is_some());
     }
 }

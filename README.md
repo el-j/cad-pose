@@ -70,6 +70,7 @@ The published crate includes complete, executable examples:
 | [`pnp_and_quad.rs`](examples/pnp_and_quad.rs) | EPnP, RANSAC-PnP, and planar fiducial pose | `cargo run --release --example pnp_and_quad` |
 | [`synthetic_track.rs`](examples/synthetic_track.rs) | Synthetic mesh rendering plus Edge-ICP refinement | `cargo run --release --example synthetic_track` |
 | [`ar_session_demo.rs`](examples/ar_session_demo.rs) | AR-session lifecycle, quad lock, VIO, light estimate, point cloud, planes, hit test, and anchors | `cargo run --release --example ar_session_demo` |
+| [`markerless_pose.rs`](examples/markerless_pose.rs) | Detector keypoint handoff, robust markerless pose, RMSE, and inlier fraction | `cargo run --release --example markerless_pose` |
 
 The examples are also built by CI with all targets, so they remain usable as the API changes.
 
@@ -86,6 +87,11 @@ detector keypoints for the exact CAD object:
 4. Pass the decoded [`ObjectDetection`](https://docs.rs/cad-pose/latest/cad_pose/struct.ObjectDetection.html)
    to `ArSession::lock_from_object_detection`.
 5. `cad-pose` solves robust PnP and continues with its existing Edge-ICP/VIO tracking.
+
+Use `solve_markerless_pose_detailed` when the application also needs fit-quality diagnostics:
+the returned `MarkerlessSolution` includes the offered correspondence count, PnP RMSE, and
+`inlier_fraction()`. RMSE alone is not sufficient for a four-point fit, because an exact
+four-point pose fit is underconstrained as a quality signal.
 
 `cad-pose` deliberately does **not** own model loading, neural-network operators, dataset
 handling, or YOLO post-processing. Those are detector-runtime concerns already solved by other
@@ -104,7 +110,10 @@ For a real camera workflow, the repository includes native demo applications for
 - **Android:** CameraX preview and Rust/JNI tracking overlay.
 - **Linux:** V4L2 webcam and native Rust framebuffer overlay.
 
-Both apps use the same `ArSession` bridge, detect a printable 80 mm fiducial, and render a pose-locked wireframe cube. See the [native app guide](https://github.com/el-j/cad-pose/tree/main/apps) and print the [80 mm marker](https://github.com/el-j/cad-pose/blob/main/apps/marker-80mm.svg) at 100% scale.
+Both apps use the same `ArSession` bridge, detect a printable 80 mm fiducial, render a
+pose-locked wireframe cube, and report the current pose-fit RMSE and marker area. See the
+[native app guide](https://github.com/el-j/cad-pose/tree/main/apps) and print the
+[80 mm marker](https://github.com/el-j/cad-pose/blob/main/apps/marker-80mm.svg) at 100% scale.
 
 The `apps/` tree is intentionally excluded from the small crates.io package; it remains available in the GitHub source repository as a full-system integration example.
 

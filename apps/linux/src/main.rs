@@ -198,14 +198,24 @@ where
 }
 
 fn status_text(frame: &DemoFrame) -> String {
+    let fit = frame
+        .pose_rmse_px
+        .map(|rmse| format!(" | fit {rmse:.2} px"))
+        .unwrap_or_default();
+    let area = frame
+        .marker_area_px
+        .map(|value| format!(" | area {value:.0} px2"))
+        .unwrap_or_default();
     format!(
-        "{:?} | marker {} | light {:.2} | points {} | planes {}",
+        "{:?} | marker {}{}{} | light {:.2} | points {} | planes {}",
         frame.state,
         if frame.marker_detected {
             "found"
         } else {
             "searching"
         },
+        fit,
+        area,
         frame.light,
         frame.point_count,
         frame.plane_count,

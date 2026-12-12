@@ -5,7 +5,7 @@ use jni::objects::{JByteArray, JClass};
 use jni::sys::{jfloat, jfloatArray, jlong};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const RESULT_LENGTH: usize = 23;
+const RESULT_LENGTH: usize = 25;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_cadpose_demo_NativeTracker_nativeCreate(
@@ -108,6 +108,8 @@ pub unsafe extern "system" fn Java_com_cadpose_demo_NativeTracker_nativeProcessF
                     result[8 + index * 2] = point[1];
                 }
             }
+            result[23] = frame.pose_rmse_px.unwrap_or(f32::NAN);
+            result[24] = frame.marker_area_px.unwrap_or(f32::NAN);
         }
     }
 

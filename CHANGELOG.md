@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the native Android and Linux demos to v0.2 fit-quality reporting and added a runnable
+  markerless detector-to-CAD example using `solve_markerless_pose_detailed`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
@@ -71,5 +76,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Deterministic integration tests and runnable synthetic examples.
 - Native Android CameraX/JNI and Linux V4L2 applications using live room camera tracking.
 
-[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/el-j/cad-pose/releases/tag/v0.2.0
+[0.1.1]: https://github.com/el-j/cad-pose/releases/tag/v0.1.1
 [0.1.0]: https://github.com/el-j/cad-pose/releases/tag/v0.1.0

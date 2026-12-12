@@ -39,7 +39,9 @@ Keyboard controls:
 
 ## Expected behavior
 
-The title bar reports state, marker detection, light estimate, feature count, and plane count. After the marker is detected, the wireframe cube should remain attached while the camera moves around it.
+The title bar reports state, marker detection, pose-fit RMSE, projected marker area, light
+estimate, feature count, and plane count. After the marker is detected, the wireframe cube should
+remain attached while the camera moves around it.
 
 If it does not lock:
 

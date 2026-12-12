@@ -17,6 +17,8 @@ class CubeOverlayView(context: Context) : View(context) {
     private var light = 0f
     private var pointCount = 0
     private var planeCount = 0
+    private var poseRmsePx = Float.NaN
+    private var markerAreaPx = Float.NaN
     private var rotationDegrees = 0
     private val cube = FloatArray(16)
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -31,7 +33,7 @@ class CubeOverlayView(context: Context) : View(context) {
     }
 
     fun update(result: FloatArray, rotationDegrees: Int) {
-        if (result.size < 23) return
+        if (result.size < 25) return
         state = result[0].roundToInt()
         frameWidth = max(1, result[1].roundToInt())
         frameHeight = max(1, result[2].roundToInt())
@@ -39,6 +41,8 @@ class CubeOverlayView(context: Context) : View(context) {
         pointCount = result[4].roundToInt()
         planeCount = result[5].roundToInt()
         light = result[6]
+        poseRmsePx = result[23]
+        markerAreaPx = result[24]
         this.rotationDegrees = rotationDegrees.mod(360)
         result.copyInto(cube, 0, 7, 23)
         postInvalidateOnAnimation()
@@ -47,6 +51,8 @@ class CubeOverlayView(context: Context) : View(context) {
     fun clear() {
         state = -1
         markerDetected = false
+        poseRmsePx = Float.NaN
+        markerAreaPx = Float.NaN
         postInvalidateOnAnimation()
     }
 
@@ -87,8 +93,10 @@ class CubeOverlayView(context: Context) : View(context) {
     private fun drawStatus(canvas: Canvas) {
         markerPaint.color = if (markerDetected) Color.GREEN else Color.WHITE
         val tracked = if (state == 1) "TRACKING" else "SEARCHING"
+        val fit = if (poseRmsePx.isFinite()) "  fit=${"%.2f".format(poseRmsePx)}px" else ""
+        val area = if (markerAreaPx.isFinite()) "  area=${markerAreaPx.roundToInt()}px²" else ""
         canvas.drawText(
-            "$tracked  marker=$markerDetected  points=$pointCount  planes=$planeCount  light=${"%.2f".format(light)}",
+            "$tracked  marker=$markerDetected$fit$area  points=$pointCount  planes=$planeCount  light=${"%.2f".format(light)}",
             28f,
             height - 34f,
             markerPaint,

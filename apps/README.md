@@ -1,12 +1,15 @@
 # Native AR demo apps
 
-These source applications demonstrate the released crate with a live room camera:
+These source applications demonstrate the current `cad-pose` crate with a live room camera:
 
 - [`android/`](android/) — native Android CameraX app. Kotlin owns camera/UI; Rust through JNI owns tracking.
 - [`linux/`](linux/) — native Linux V4L2 camera app with a Rust framebuffer window.
 - [`native-demo-core/`](native-demo-core/) — platform-neutral `ArSession` wrapper shared by both apps.
 
-Neither app implements a separate pose algorithm. Both feed contiguous grayscale frames and intrinsics into the same `cad-pose` `ArSession`, then project the same 80 mm virtual cube from the resulting pose.
+Neither app implements a separate pose algorithm. Both feed contiguous grayscale frames and intrinsics into the same `cad-pose` `ArSession`, then project the same 80 mm virtual cube from the resulting pose. Their status output also shows the latest marker reprojection RMSE and projected area so users can judge the quality of the lock.
+
+The separately runnable [`markerless_pose.rs`](../examples/markerless_pose.rs) example demonstrates
+the backend-independent v0.2 detector-to-CAD handoff, including correspondence and inlier diagnostics.
 
 ## First run
 

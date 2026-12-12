@@ -2,7 +2,8 @@
 
 This is a minimal native Android demonstration of live grayscale tracking. CameraX sends the
 `ImageProxy` Y plane to the Rust JNI bridge without converting it to RGB. The Kotlin overlay
-projects the cube returned by `DemoTracker` over CameraX `PreviewView`.
+projects the cube returned by `DemoTracker` over CameraX `PreviewView`. The on-screen status
+includes v0.2 pose-fit RMSE and marker-area diagnostics.
 
 ## Build
 
