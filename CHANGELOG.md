@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `solve_markerless_pose_detailed` and `MarkerlessSolution`, reporting how many correspondences the pose was
+  fitted from and `inlier_fraction()`, so callers can judge fit quality (the RMSE covers inliers only and is
+  exact for four points). `solve_markerless_pose` is unchanged. (#9)
+- `PoseError::LowObjectConfidence { got, min }`, returned instead of a misleading
+  `InsufficientMarkerlessCorrespondences { got: 0 }` when the object confidence is below the minimum. (#10)
+
+### Changed
+
+- **Breaking:** `PoseError` is now `#[non_exhaustive]`, and has a new variant. Exhaustive `match`es need a wildcard
+  arm; this needs a 0.2.0 release.
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

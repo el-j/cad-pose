@@ -32,7 +32,8 @@ pub use icp::{
     AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp, refine_edge_icp_with_config,
 };
 pub use object_detection::{
-    DetectedKeypoint, MarkerlessConfig, ModelKeypoint, ObjectDetection, solve_markerless_pose,
+    DetectedKeypoint, MarkerlessConfig, MarkerlessSolution, ModelKeypoint, ObjectDetection,
+    solve_markerless_pose, solve_markerless_pose_detailed,
 };
 pub use pnp::{PnpSolution, RansacConfig, solve_planar_quad, solve_pnp, solve_pnp_ransac};
 pub use quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads, detect_quads};

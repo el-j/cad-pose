@@ -9,7 +9,11 @@ use nalgebra::{DMatrix, Matrix3, Matrix6, Vector3, Vector6};
 pub struct PnpSolution {
     /// Estimated object-to-camera 6DoF pose.
     pub pose: Pose6D,
-    /// Root-mean-square reprojection error in pixels over the inlier correspondences.
+    /// Root-mean-square reprojection error in pixels over the inlier correspondences only.
+    ///
+    /// A fit from exactly four points is exact, so this is near zero for *any* four non-collinear
+    /// pixels; judge quality together with the inlier count versus the correspondences offered
+    /// (see `MarkerlessSolution::inlier_fraction`).
     pub rmse_px: f32,
     /// Number of inliers used in the final pose polish.
     pub inliers: usize,
