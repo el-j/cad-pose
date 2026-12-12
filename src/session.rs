@@ -11,7 +11,8 @@ use crate::error::PoseError;
 use crate::filter::PoseSmoother;
 use crate::icp::{AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp_with_config};
 use crate::object_detection::{
-    MarkerlessConfig, ModelKeypoint, ObjectDetection, solve_markerless_pose,
+    MarkerlessConfig, MarkerlessSolution, ModelKeypoint, ObjectDetection,
+    solve_markerless_pose_detailed,
 };
 use crate::pnp::{PnpSolution, solve_pnp};
 use crate::quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads};
@@ -555,6 +556,8 @@ impl ArSession {
     ///
     /// A pose with any non-finite component is ignored (the session keeps its previous state): a
     /// NaN pose would otherwise propagate into every rendered matrix and never recover.
+    /// This method deliberately does not update the camera intrinsics. Use
+    /// [`Self::lock_from_solution`] when the pose was solved from a known camera.
     pub fn lock_pose(&mut self, initial_pose: Pose6D) {
         let finite = initial_pose.translation.iter().all(|v| v.is_finite())
             && initial_pose.rotation.coords.iter().all(|v| v.is_finite());
@@ -576,9 +579,31 @@ impl ArSession {
         intrinsics: &PinholeIntrinsics,
     ) -> Result<PnpSolution, PoseError> {
         let sol = solve_pnp(points_3d, points_2d, intrinsics)?;
-        self.last_intrinsics = *intrinsics;
-        self.lock_pose(sol.pose);
+        self.lock_from_solution(sol.pose, intrinsics)?;
         Ok(sol)
+    }
+
+    /// Locks an already-computed pose and atomically updates the camera intrinsics.
+    ///
+    /// This is the solve-once path for consumers that first inspect
+    /// [`MarkerlessSolution::quality`](crate::MarkerlessSolution::quality) or apply a
+    /// temporal gate, then commit the exact accepted pose without running PnP again.
+    pub fn lock_from_solution(
+        &mut self,
+        pose: Pose6D,
+        intrinsics: &PinholeIntrinsics,
+    ) -> Result<(), PoseError> {
+        if !intrinsics.is_valid() {
+            return Err(PoseError::InvalidIntrinsics);
+        }
+        if !pose.translation.iter().all(|value| value.is_finite())
+            || !pose.rotation.coords.iter().all(|value| value.is_finite())
+        {
+            return Err(PoseError::NonFiniteInput);
+        }
+        self.last_intrinsics = *intrinsics;
+        self.lock_pose(pose);
+        Ok(())
     }
 
     /// Initializes/locks tracking from a markerless detector result and stable CAD keypoint IDs.
@@ -592,10 +617,10 @@ impl ArSession {
         model_keypoints: &[ModelKeypoint],
         intrinsics: &PinholeIntrinsics,
         config: MarkerlessConfig,
-    ) -> Result<PnpSolution, PoseError> {
-        let solution = solve_markerless_pose(detection, model_keypoints, intrinsics, config)?;
-        self.last_intrinsics = *intrinsics;
-        self.lock_pose(solution.pose);
+    ) -> Result<MarkerlessSolution, PoseError> {
+        let solution =
+            solve_markerless_pose_detailed(detection, model_keypoints, intrinsics, config)?;
+        self.lock_from_solution(solution.pnp.pose, intrinsics)?;
         Ok(solution)
     }
 
@@ -708,10 +733,10 @@ impl ArSession {
         } else {
             Vec::new()
         };
-        if !self.locked {
-            if let Some(first) = detected_quads.first() {
-                self.lock_pose(first.pose);
-            }
+        if !self.locked
+            && let Some(first) = detected_quads.first()
+        {
+            self.lock_pose(first.pose);
         }
 
         if !self.locked {

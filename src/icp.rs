@@ -51,6 +51,28 @@ pub struct RefinedPose {
     pub inliers: usize,
     /// `true` if the solver converged cleanly with sufficient inliers.
     pub converged: bool,
+    /// Robust objective at the initial pose, evaluated on the full-resolution distance field.
+    pub initial_robust_cost: f32,
+    /// Robust objective at the returned pose, never greater than `initial_robust_cost`.
+    pub final_robust_cost: f32,
+}
+
+impl RefinedPose {
+    /// Returns `true` when the returned pose lowers the full-resolution robust objective.
+    #[must_use]
+    pub fn improved(&self) -> bool {
+        self.final_robust_cost < self.initial_robust_cost
+    }
+
+    /// Relative robust-cost improvement in `0.0..=1.0`; `0.0` means no measurable improvement.
+    #[must_use]
+    pub fn relative_improvement(&self) -> f32 {
+        if !self.initial_robust_cost.is_finite() || self.initial_robust_cost <= 0.0 {
+            return 0.0;
+        }
+        ((self.initial_robust_cost - self.final_robust_cost) / self.initial_robust_cost)
+            .clamp(0.0, 1.0)
+    }
 }
 
 /// Reusable workspace holding pre-allocated buffers for zero-allocation per-frame Edge-ICP.
@@ -124,8 +146,16 @@ pub fn refine_edge_icp_with_config(
         });
     }
 
-    let huber_delta_px = config.huber_delta_px.max(1e-3);
-    let max_residual_px = config.max_residual_px.max(1e-3);
+    let huber_delta_px = if config.huber_delta_px.is_finite() {
+        config.huber_delta_px.max(1e-3)
+    } else {
+        IcpConfig::default().huber_delta_px
+    };
+    let max_residual_px = if config.max_residual_px.is_finite() {
+        config.max_residual_px.max(1e-3)
+    } else {
+        IcpConfig::default().max_residual_px
+    };
     let mut pose = initial_pose;
 
     // Coarse 2x pyramid pass widens the capture basin for larger initial perturbations.
@@ -162,7 +192,29 @@ pub fn refine_edge_icp_with_config(
         return Err(PoseError::NoVisibleEdges);
     }
 
-    let stats = run_level(
+    let initial_robust_cost = eval_robust_cost(
+        model,
+        &workspace.fine_dt,
+        intrinsics,
+        &initial_pose,
+        huber_delta_px * 0.6,
+        max_residual_px,
+        true,
+    );
+    let coarse_robust_cost = eval_robust_cost(
+        model,
+        &workspace.fine_dt,
+        intrinsics,
+        &pose,
+        huber_delta_px * 0.6,
+        max_residual_px,
+        true,
+    );
+    if coarse_robust_cost > initial_robust_cost {
+        pose = initial_pose;
+    }
+
+    let mut stats = run_level(
         model,
         &workspace.fine_dt,
         intrinsics,
@@ -174,6 +226,27 @@ pub fn refine_edge_icp_with_config(
         true,
     )?;
 
+    let mut final_robust_cost = eval_robust_cost(
+        model,
+        &workspace.fine_dt,
+        intrinsics,
+        &pose,
+        huber_delta_px * 0.6,
+        max_residual_px,
+        true,
+    );
+    if final_robust_cost > initial_robust_cost {
+        pose = initial_pose;
+        stats = measure_level_stats(
+            model,
+            &workspace.fine_dt,
+            intrinsics,
+            &pose,
+            max_residual_px,
+        );
+        final_robust_cost = initial_robust_cost;
+    }
+
     Ok(RefinedPose {
         pose,
         mean_residual_px: stats.mean_residual_px,
@@ -181,6 +254,8 @@ pub fn refine_edge_icp_with_config(
         inliers: stats.inliers,
         converged: stats.inliers >= config.min_inliers
             && stats.mean_residual_px < huber_delta_px * 2.0,
+        initial_robust_cost,
+        final_robust_cost,
     })
 }
 
@@ -337,7 +412,59 @@ fn run_level(
         }
     }
 
+    if max_iters > 0 {
+        last_stats = measure_level_stats(model, dt, intrinsics, pose, max_residual);
+    }
+
     Ok(last_stats)
+}
+
+fn measure_level_stats(
+    model: &EdgeModel,
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pose: &Pose6D,
+    max_residual: f32,
+) -> LevelStats {
+    let cam_obj = pose.camera_origin_in_object();
+    let mut total_visible = 0usize;
+    let mut inliers = 0usize;
+    let mut sum_res = 0.0_f32;
+    for point in &model.points {
+        if !point.is_facing_camera(cam_obj) {
+            continue;
+        }
+        let pc = pose.transform_point(point.pos);
+        if pc[2] <= 0.02 {
+            continue;
+        }
+        let Some(uv) = intrinsics.project(pc) else {
+            continue;
+        };
+        let Some((distance, _, _)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
+            continue;
+        };
+        total_visible += 1;
+        if distance <= max_residual {
+            inliers += 1;
+            sum_res += distance;
+        }
+    }
+    LevelStats {
+        mean_residual_px: if inliers > 0 {
+            sum_res / inliers as f32
+        } else if total_visible > 0 {
+            max_residual
+        } else {
+            f32::INFINITY
+        },
+        inlier_ratio: if total_visible > 0 {
+            inliers as f32 / total_visible as f32
+        } else {
+            0.0
+        },
+        inliers,
+    }
 }
 
 #[inline]

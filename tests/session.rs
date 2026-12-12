@@ -389,9 +389,87 @@ fn session_can_lock_from_external_markerless_detector() {
     let solved = session
         .lock_from_object_detection(&detection, &model, &camera, MarkerlessConfig::default())
         .unwrap();
-    assert!(solved.pose.translation_error(&expected) < 1e-3);
+    assert!(solved.pnp.pose.translation_error(&expected) < 1e-3);
+    assert!(solved.correspondences >= 5);
     assert_eq!(
         session.predict_camera().tracking_state(),
         TrackingState::Tracking
     );
+}
+
+#[test]
+fn gated_markerless_solution_can_be_locked_without_resolving() {
+    use cad_pose::{
+        DetectedKeypoint, MarkerlessAcceptance, MarkerlessConfig, ModelKeypoint, ObjectDetection,
+        PoseGate, solve_markerless_pose_detailed,
+    };
+
+    let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
+    let expected = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.15, -0.2, 0.1),
+        Vector3::new(0.03, -0.02, 0.9),
+    );
+    let model = [
+        ModelKeypoint {
+            id: 0,
+            point: [-0.1, -0.1, 0.0],
+        },
+        ModelKeypoint {
+            id: 1,
+            point: [0.1, -0.1, 0.0],
+        },
+        ModelKeypoint {
+            id: 2,
+            point: [0.1, 0.1, 0.0],
+        },
+        ModelKeypoint {
+            id: 3,
+            point: [-0.1, 0.1, 0.0],
+        },
+        ModelKeypoint {
+            id: 4,
+            point: [0.0, 0.0, 0.1],
+        },
+        ModelKeypoint {
+            id: 5,
+            point: [0.04, -0.02, 0.08],
+        },
+    ];
+    let detection = ObjectDetection {
+        label: "cad-part".into(),
+        confidence: 0.95,
+        bbox: [100.0, 80.0, 500.0, 420.0],
+        track_id: Some(12),
+        keypoints: model
+            .iter()
+            .map(|keypoint| DetectedKeypoint {
+                id: keypoint.id,
+                pixel: camera
+                    .project(expected.transform_point(keypoint.point))
+                    .unwrap(),
+                confidence: 0.9,
+            })
+            .collect(),
+    };
+    let solution =
+        solve_markerless_pose_detailed(&detection, &model, &camera, MarkerlessConfig::default())
+            .unwrap();
+    assert!(MarkerlessAcceptance::default().accepts(&solution.quality()));
+    let mut gate = PoseGate::default();
+    assert!(!gate.update(solution.pnp.pose));
+    assert!(!gate.update(solution.pnp.pose));
+    assert!(gate.update(solution.pnp.pose));
+
+    let mut session = ArSession::new(SessionConfig {
+        enable_vio: false,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        ..SessionConfig::default()
+    });
+    session
+        .lock_from_solution(solution.pnp.pose, &camera)
+        .unwrap();
+    let predicted = session.predict_camera();
+    assert_eq!(predicted.intrinsics(), camera);
+    assert_eq!(predicted.object_to_camera(), solution.pnp.pose);
 }

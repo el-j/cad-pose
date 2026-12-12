@@ -183,15 +183,15 @@ pub fn detect_and_solve_quads(
 ) -> Vec<DetectedQuad> {
     let mut results = Vec::new();
     for corners in detect_quads(gray, width, height, config) {
-        if let Ok(sol) = solve_planar_quad(quad_size_xy, &corners, intrinsics) {
-            if sol.rmse_px < 4.0 {
-                results.push(DetectedQuad {
-                    corners,
-                    pose: sol.pose,
-                    rmse_px: sol.rmse_px,
-                    area_px: quad_area(&corners),
-                });
-            }
+        if let Ok(sol) = solve_planar_quad(quad_size_xy, &corners, intrinsics)
+            && sol.rmse_px < 4.0
+        {
+            results.push(DetectedQuad {
+                corners,
+                pose: sol.pose,
+                rmse_px: sol.rmse_px,
+                area_px: quad_area(&corners),
+            });
         }
     }
     results.sort_by(|a, b| b.area_px.total_cmp(&a.area_px));

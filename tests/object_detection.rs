@@ -2,8 +2,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use cad_pose::{
-    DetectedKeypoint, MarkerlessConfig, ModelKeypoint, ObjectDetection, PinholeIntrinsics, Pose6D,
-    PoseError, solve_markerless_pose,
+    DetectedKeypoint, MarkerlessAcceptance, MarkerlessConfig, ModelKeypoint, ObjectDetection,
+    PinholeIntrinsics, Pose6D, PoseError, PoseGate, PoseGateConfig, solve_markerless_pose,
 };
 use nalgebra::{UnitQuaternion, Vector3};
 
@@ -229,9 +229,70 @@ fn detailed_solution_reports_correspondences_so_garbage_fits_are_detectable() {
         .collect();
     px[1] = [px[1][0] + 90.0, px[1][1] - 70.0];
     px[4] = [px[4][0] - 80.0, px[4][1] + 95.0];
-    let s = solve_markerless_pose_detailed(&det(px), &model, &camera, MarkerlessConfig::default())
-        .unwrap();
+    let s = solve_markerless_pose_detailed(
+        &det(px.clone()),
+        &model,
+        &camera,
+        MarkerlessConfig::default(),
+    )
+    .unwrap();
     assert_eq!(s.correspondences, 6);
     assert_eq!(s.pnp.inliers, 4);
     assert!((s.inlier_fraction() - 4.0 / 6.0).abs() < 1e-6);
+    let quality = s.quality();
+    assert_eq!(quality.correspondences, s.correspondences);
+    assert_eq!(quality.inliers, s.pnp.inliers);
+    assert!(quality.inlier_fraction >= 0.6);
+    assert!(quality.max_reprojection_px <= 1.0);
+    assert!(quality.min_depth_m > 0.0);
+    assert!(quality.score(MarkerlessAcceptance::default()) > 0.0);
+
+    let mut five: Vec<[f32; 2]> = model[..5]
+        .iter()
+        .map(|keypoint| {
+            camera
+                .project(pose.transform_point(keypoint.point))
+                .unwrap()
+        })
+        .collect();
+    five[1] = [five[1][0] + 90.0, five[1][1] - 70.0];
+    let config = MarkerlessConfig {
+        min_correspondences: 5,
+        ..MarkerlessConfig::default()
+    };
+    let model_five = &model[..5];
+    let detection = det(five);
+    let five_solution =
+        solve_markerless_pose_detailed(&detection, model_five, &camera, config).unwrap();
+    assert_eq!(
+        five_solution.pnp.inliers, 4,
+        "a custom five-point minimum must not bypass RANSAC"
+    );
+    assert_eq!(five_solution.quality().inliers, five_solution.pnp.inliers);
+    assert!(
+        (five_solution.quality().rmse_px - five_solution.pnp.rmse_px).abs() < 1e-4,
+        "quality and PnP must describe the same final inliers"
+    );
+}
+
+#[test]
+fn pose_gate_rejects_jumps_and_accepts_consecutive_stability() {
+    let base = Pose6D::identity();
+    let nearby = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(0.01, 0.0, 0.0));
+    let jump = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(1.0, 0.0, 0.0));
+    let mut gate = PoseGate::new(PoseGateConfig {
+        required_stable_frames: 2,
+        max_translation_step_m: 0.05,
+        max_rotation_step_rad: 5.0_f32.to_radians(),
+    });
+    assert!(!gate.update(base));
+    assert!(gate.update(nearby));
+    assert!(!gate.update(jump));
+    assert_eq!(gate.stable_frames(), 1);
+    assert!(gate.update(Pose6D::from_parts(
+        UnitQuaternion::identity(),
+        Vector3::new(1.01, 0.0, 0.0),
+    )));
+    gate.reset();
+    assert_eq!(gate.stable_frames(), 0);
 }

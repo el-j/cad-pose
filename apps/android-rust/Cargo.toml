@@ -1,8 +1,8 @@
 [package]
 name = "cad-pose-android"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100.1"
 publish = false
 
 [lib]
@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cad-pose = { path = "../.." }
-jni = "0.21.1"
+jni = "0.22.4"
 cad_pose_native_demo_core = { package = "cad-pose-native-demo-core", path = "../native-demo-core" }
 
 [lints.rust]

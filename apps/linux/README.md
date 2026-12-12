@@ -5,7 +5,7 @@ A native Linux demo that opens a V4L2 camera, runs `cad-pose` visual tracking, a
 ## Prerequisites
 
 - A Linux desktop with a webcam and V4L2 access (normally `/dev/video0`).
-- Rust 1.85 or newer.
+- Rust 1.100.1 or newer.
 - X11 or Wayland development/runtime support for `minifb`.
 - Permission to access the camera device. On many distributions this is the `video` group.
 

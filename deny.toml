@@ -2,9 +2,7 @@
 all-features = true
 
 [advisories]
-ignore = [
-    { id = "RUSTSEC-2024-0436", reason = "paste is transitive through nalgebra 0.33; upgrading nalgebra to 0.34+ raises the project's Rust 1.85 MSRV to 1.87." },
-]
+ignore = []
 
 [licenses]
 allow = [

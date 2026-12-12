@@ -4,7 +4,10 @@
 //! The caller maps those keypoint IDs to corresponding 3D points on the CAD model. This module
 //! then solves a robust PnP pose which can be refined by Edge-ICP.
 
-use crate::{PinholeIntrinsics, PnpSolution, PoseError, RansacConfig, solve_pnp, solve_pnp_ransac};
+use crate::pnp::effective_reprojection_threshold;
+use crate::{
+    PinholeIntrinsics, PnpSolution, Pose6D, PoseError, RansacConfig, solve_pnp, solve_pnp_ransac,
+};
 use std::collections::HashMap;
 
 #[cfg(feature = "serde")]
@@ -100,6 +103,8 @@ pub struct MarkerlessSolution {
     /// Detector/CAD keypoint pairs offered to the solver (after id join, confidence filter and
     /// duplicate resolution).
     pub correspondences: usize,
+    /// Quality diagnostics derived from the final pose and the matched correspondences.
+    pub fit_quality: FitQuality,
 }
 
 impl MarkerlessSolution {
@@ -111,6 +116,190 @@ impl MarkerlessSolution {
         } else {
             self.pnp.inliers as f32 / self.correspondences as f32
         }
+    }
+
+    /// Fit-quality diagnostics suitable for deciding whether to accept this lock candidate.
+    #[must_use]
+    pub const fn quality(&self) -> FitQuality {
+        self.fit_quality
+    }
+}
+
+/// Per-detection diagnostics for accepting or rejecting a markerless pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitQuality {
+    /// Number of PnP inliers used in the final polish.
+    pub inliers: usize,
+    /// Number of valid detector/CAD correspondences offered to PnP.
+    pub correspondences: usize,
+    /// Fraction of offered correspondences accepted by RANSAC.
+    pub inlier_fraction: f32,
+    /// Root-mean-square reprojection error over the selected inliers, in pixels.
+    pub rmse_px: f32,
+    /// Worst reprojection error among the selected inliers, in pixels.
+    pub max_reprojection_px: f32,
+    /// Minimum camera-space depth among the selected inlier points, in meters.
+    pub min_depth_m: f32,
+}
+
+impl FitQuality {
+    /// Normalized `0.0..=1.0` acceptance score for the given policy.
+    ///
+    /// The score is the geometric mean of inlier-count/fraction, reprojection, and depth margins,
+    /// so one failed dimension cannot be hidden by excellent values in the others.
+    #[must_use]
+    pub fn score(&self, acceptance: MarkerlessAcceptance) -> f32 {
+        if !self.inliers_above_zero()
+            || !self.inlier_fraction.is_finite()
+            || !self.rmse_px.is_finite()
+            || !self.max_reprojection_px.is_finite()
+            || !self.min_depth_m.is_finite()
+        {
+            return 0.0;
+        }
+
+        let count_ratio = self.inliers as f32 / acceptance.min_inliers.max(1) as f32;
+        let fraction_ratio =
+            self.inlier_fraction / acceptance.min_inlier_fraction.clamp(f32::EPSILON, 1.0);
+        let rmse_ratio = 1.0 - self.rmse_px / acceptance.max_rmse_px.max(f32::EPSILON);
+        let reprojection_ratio =
+            1.0 - self.max_reprojection_px / acceptance.max_reprojection_px.max(f32::EPSILON);
+        let depth_ratio = self.min_depth_m / acceptance.min_depth_m.max(f32::EPSILON);
+        let product = count_ratio.clamp(0.0, 1.0)
+            * fraction_ratio.clamp(0.0, 1.0)
+            * rmse_ratio.clamp(0.0, 1.0)
+            * reprojection_ratio.clamp(0.0, 1.0)
+            * depth_ratio.clamp(0.0, 1.0);
+        product.powf(0.2)
+    }
+
+    fn inliers_above_zero(&self) -> bool {
+        self.inliers > 0 && self.correspondences > 0
+    }
+}
+
+/// Conservative markerless pose acceptance policy.
+///
+/// The defaults deliberately reject an exact four-point-only fit because its near-zero RMSE
+/// does not prove that the detector produced a trustworthy pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerlessAcceptance {
+    /// Minimum accepted inlier count.
+    pub min_inliers: usize,
+    /// Minimum accepted inlier fraction.
+    pub min_inlier_fraction: f32,
+    /// Maximum accepted inlier RMSE in pixels.
+    pub max_rmse_px: f32,
+    /// Maximum accepted reprojection error in pixels.
+    pub max_reprojection_px: f32,
+    /// Minimum accepted camera-space depth in meters.
+    pub min_depth_m: f32,
+}
+
+impl Default for MarkerlessAcceptance {
+    fn default() -> Self {
+        Self {
+            min_inliers: 5,
+            min_inlier_fraction: 0.6,
+            max_rmse_px: 4.0,
+            max_reprojection_px: 6.0,
+            min_depth_m: 0.05,
+        }
+    }
+}
+
+impl MarkerlessAcceptance {
+    /// Returns `true` when every finite quality dimension passes the configured thresholds.
+    #[must_use]
+    pub fn accepts(&self, quality: &FitQuality) -> bool {
+        quality.inliers >= self.min_inliers.max(1)
+            && quality.inlier_fraction.is_finite()
+            && quality.inlier_fraction >= self.min_inlier_fraction.clamp(0.0, 1.0)
+            && quality.rmse_px.is_finite()
+            && quality.rmse_px <= self.max_rmse_px.max(0.0)
+            && quality.max_reprojection_px.is_finite()
+            && quality.max_reprojection_px <= self.max_reprojection_px.max(0.0)
+            && quality.min_depth_m.is_finite()
+            && quality.min_depth_m >= self.min_depth_m.max(0.0)
+    }
+}
+
+/// Temporal stability policy for repeated markerless pose locks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoseGateConfig {
+    /// Consecutive stable observations required before acceptance. Values below one become one.
+    pub required_stable_frames: usize,
+    /// Maximum translation change from the previous accepted observation, in meters.
+    pub max_translation_step_m: f32,
+    /// Maximum rotation change from the previous accepted observation, in radians.
+    pub max_rotation_step_rad: f32,
+}
+
+impl Default for PoseGateConfig {
+    fn default() -> Self {
+        Self {
+            required_stable_frames: 3,
+            max_translation_step_m: 0.10,
+            max_rotation_step_rad: 10.0_f32.to_radians(),
+        }
+    }
+}
+
+/// Stateful temporal gate for rejecting one-frame detector jumps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseGate {
+    config: PoseGateConfig,
+    stable_frames: usize,
+    last_pose: Option<Pose6D>,
+}
+
+impl Default for PoseGate {
+    fn default() -> Self {
+        Self::new(PoseGateConfig::default())
+    }
+}
+
+impl PoseGate {
+    /// Creates a gate with the supplied temporal stability policy.
+    #[must_use]
+    pub const fn new(config: PoseGateConfig) -> Self {
+        Self {
+            config,
+            stable_frames: 0,
+            last_pose: None,
+        }
+    }
+
+    /// Observes a pose and returns `true` after the required consecutive stable observations.
+    ///
+    /// A non-finite pose or an excessive translation/rotation step resets the observation count.
+    pub fn update(&mut self, pose: Pose6D) -> bool {
+        if !pose.translation.iter().all(|value| value.is_finite())
+            || !pose.rotation.coords.iter().all(|value| value.is_finite())
+        {
+            self.reset();
+            return false;
+        }
+
+        let stable = self.last_pose.is_none_or(|previous| {
+            pose.translation_error(&previous) <= self.config.max_translation_step_m.max(0.0)
+                && pose.rotation_error_rad(&previous) <= self.config.max_rotation_step_rad.max(0.0)
+        });
+        self.stable_frames = if stable { self.stable_frames + 1 } else { 1 };
+        self.last_pose = Some(pose);
+        self.stable_frames >= self.config.required_stable_frames.max(1)
+    }
+
+    /// Number of consecutive stable observations, including the latest pose.
+    #[must_use]
+    pub const fn stable_frames(&self) -> usize {
+        self.stable_frames
+    }
+
+    /// Resets all temporal state.
+    pub fn reset(&mut self) {
+        self.stable_frames = 0;
+        self.last_pose = None;
     }
 }
 
@@ -132,10 +321,10 @@ pub fn solve_markerless_pose_detailed(
 
     let mut model_by_id = HashMap::<u32, [f32; 3]>::new();
     for point in model_keypoints {
-        if let Some(previous) = model_by_id.insert(point.id, point.point) {
-            if previous != point.point {
-                return Err(PoseError::DuplicateModelKeypoint { id: point.id });
-            }
+        if let Some(previous) = model_by_id.insert(point.id, point.point)
+            && previous != point.point
+        {
+            return Err(PoseError::DuplicateModelKeypoint { id: point.id });
         }
     }
     let mut detected_by_id: HashMap<u32, DetectedKeypoint> = HashMap::new();
@@ -178,15 +367,67 @@ pub fn solve_markerless_pose_detailed(
         });
     }
     let correspondences = points_3d.len();
-    let pnp = if correspondences == needed {
+    let pnp = if correspondences == 4 {
         solve_pnp(&points_3d, &points_2d, intrinsics)?
     } else {
         solve_pnp_ransac(&points_3d, &points_2d, intrinsics, config.ransac)?
     };
+    let threshold = (correspondences > 4).then(|| effective_reprojection_threshold(config.ransac));
+    let fit_quality = fit_quality(&points_3d, &points_2d, intrinsics, &pnp, threshold);
     Ok(MarkerlessSolution {
         pnp,
         correspondences,
+        fit_quality,
     })
+}
+
+fn fit_quality(
+    points_3d: &[[f32; 3]],
+    points_2d: &[[f32; 2]],
+    intrinsics: &PinholeIntrinsics,
+    solution: &PnpSolution,
+    threshold_px: Option<f32>,
+) -> FitQuality {
+    let mut residuals: Vec<(f32, f32)> = points_3d
+        .iter()
+        .zip(points_2d)
+        .filter_map(|(point_3d, point_2d)| {
+            let point_cam = solution.pose.transform_point(*point_3d);
+            let projected = intrinsics.project(point_cam)?;
+            let error = (projected[0] - point_2d[0]).hypot(projected[1] - point_2d[1]);
+            Some((error, point_cam[2]))
+        })
+        .collect();
+    residuals.retain(|(error, _)| threshold_px.is_none_or(|threshold| *error <= threshold));
+    debug_assert_eq!(residuals.len(), solution.inliers);
+    let rmse_px = if residuals.is_empty() {
+        f32::INFINITY
+    } else {
+        (residuals
+            .iter()
+            .map(|(error, _)| error * error)
+            .sum::<f32>()
+            / residuals.len() as f32)
+            .sqrt()
+    };
+    FitQuality {
+        inliers: residuals.len(),
+        correspondences: points_3d.len(),
+        inlier_fraction: if points_3d.is_empty() {
+            0.0
+        } else {
+            residuals.len() as f32 / points_3d.len() as f32
+        },
+        rmse_px,
+        max_reprojection_px: residuals
+            .iter()
+            .map(|(error, _)| *error)
+            .fold(0.0_f32, f32::max),
+        min_depth_m: residuals
+            .iter()
+            .map(|(_, depth)| *depth)
+            .fold(f32::INFINITY, f32::min),
+    }
 }
 
 #[cfg(test)]

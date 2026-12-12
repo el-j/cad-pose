@@ -13,7 +13,7 @@ therefore build and test the crate source checked out in this repository, includ
 changes on `main`; they do not resolve `cad-pose` from crates.io.
 
 The separately runnable [`markerless_pose.rs`](../examples/markerless_pose.rs) example demonstrates
-the backend-independent v0.2 detector-to-CAD handoff, including correspondence and inlier diagnostics.
+the backend-independent v0.3 detector-to-CAD handoff, including correspondence and inlier diagnostics.
 
 ## First run
 

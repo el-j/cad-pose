@@ -18,7 +18,7 @@ if [ -n "${ANDROID_HOME:-}" ]; then
 fi
 
 cd "$CRATE_DIR"
-cargo ndk \
+cargo +1.100.1 ndk \
   --target armeabi-v7a \
   --target arm64-v8a \
   --target x86 \

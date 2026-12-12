@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: cad-pose version
-      placeholder: "0.1.0"
+      placeholder: "0.3.0"
     validations:
       required: true
   - type: input
@@ -19,7 +19,7 @@ body:
     attributes:
       label: Rust version
       description: Output of `rustc --version`.
-      placeholder: "rustc 1.85.0"
+      placeholder: "rustc 1.100.1"
     validations:
       required: true
   - type: input
