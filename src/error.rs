@@ -4,6 +4,7 @@ use thiserror::Error;
 
 /// Errors returned by pose estimation and edge-ICP refinement routines.
 #[derive(Debug, Error, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PoseError {
     /// Fewer 2D–3D correspondences were provided than the solver requires.
     #[error("insufficient correspondences: need at least {needed}, got {got}")]
@@ -52,4 +53,21 @@ pub enum PoseError {
         /// Number of valid detector/CAD keypoint pairs found.
         got: usize,
     },
+
+    /// The detected object's confidence is below [`MarkerlessConfig::min_object_confidence`](crate::MarkerlessConfig::min_object_confidence).
+    #[error("object confidence {got} is below the minimum {min}")]
+    LowObjectConfidence {
+        /// Confidence reported by the detector.
+        got: f32,
+        /// Minimum required confidence.
+        min: f32,
+    },
+
+    /// An input coordinate was NaN, infinite or implausibly large (above 1e15).
+    #[error("input contains a non-finite or out-of-range coordinate")]
+    NonFiniteInput,
+
+    /// The camera intrinsics are unusable (non-finite values, or a non-positive focal length).
+    #[error("invalid camera intrinsics")]
+    InvalidIntrinsics,
 }

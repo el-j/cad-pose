@@ -79,10 +79,13 @@ impl PinholeIntrinsics {
 
     /// Projects a 3D point in camera optical coordinates (`+Z` forward) into 2D pixel coordinates.
     ///
-    /// Returns `None` if the point lies behind or on the camera plane (`z <= 1e-6`).
+    /// Returns `None` if the point lies behind or on the camera plane (`z <= 1e-6`), or if any
+    /// coordinate, or the result, is not finite.
     #[must_use]
     pub fn project(&self, p_cam: [f32; 3]) -> Option<[f32; 2]> {
-        if p_cam[2] <= 1e-6 {
+        // Written so NaN fails the comparison; also rejects an infinite `z` (which would silently
+        // project to the principal point).
+        if p_cam[2].is_nan() || p_cam[2] <= 1e-6 || !p_cam.iter().all(|v| v.is_finite()) {
             return None;
         }
         let inv_z = 1.0 / p_cam[2];
@@ -94,7 +97,8 @@ impl PinholeIntrinsics {
             x *= radial;
             y *= radial;
         }
-        Some([self.fx * x + self.cx, self.fy * y + self.cy])
+        let uv = [self.fx * x + self.cx, self.fy * y + self.cy];
+        (uv[0].is_finite() && uv[1].is_finite()).then_some(uv)
     }
 
     /// Unprojects a 2D pixel coordinate into an approximately distortion-free normalized

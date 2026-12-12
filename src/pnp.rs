@@ -9,10 +9,70 @@ use nalgebra::{DMatrix, Matrix3, Matrix6, Vector3, Vector6};
 pub struct PnpSolution {
     /// Estimated object-to-camera 6DoF pose.
     pub pose: Pose6D,
-    /// Root-mean-square reprojection error in pixels over the inlier correspondences.
+    /// Root-mean-square reprojection error in pixels over the inlier correspondences only.
+    ///
+    /// A fit from exactly four points is exact, so this is near zero for *any* four non-collinear
+    /// pixels; judge quality together with the inlier count versus the correspondences offered
+    /// (see `MarkerlessSolution::inlier_fraction`).
     pub rmse_px: f32,
     /// Number of inliers used in the final pose polish.
     pub inliers: usize,
+}
+
+/// Iteration cap for SVDs; non-finite input never converges, and an unbounded SVD would hang.
+const MAX_SVD_ITERS: usize = 500;
+
+/// Largest coordinate magnitude accepted (squared sums must stay finite in `f32`).
+const MAX_COORD: f32 = 1.0e15;
+
+/// Rejects non-finite or absurd input and unusable intrinsics before any numeric work.
+fn validate_inputs(
+    points_3d: &[[f32; 3]],
+    points_2d: &[[f32; 2]],
+    intrinsics: &PinholeIntrinsics,
+) -> Result<(), PoseError> {
+    let ok = |v: &f32| v.is_finite() && v.abs() <= MAX_COORD;
+    if !points_3d.iter().flatten().all(ok) || !points_2d.iter().flatten().all(ok) {
+        return Err(PoseError::NonFiniteInput);
+    }
+    let i = intrinsics;
+    let finite = [i.fx, i.fy, i.cx, i.cy, i.k1, i.k2]
+        .iter()
+        .all(|v| v.is_finite());
+    if !finite || i.fx <= 0.0 || i.fy <= 0.0 {
+        return Err(PoseError::InvalidIntrinsics);
+    }
+    // Coincident or collinear 3D points leave the rotation about the line undetermined, yet
+    // would "fit" with a tiny RMSE. Identical pixels are equally meaningless.
+    let n = points_3d.len() as f32;
+    if n > 0.0 {
+        let c = points_3d
+            .iter()
+            .fold(Vector3::zeros(), |a, p| a + Vector3::from(*p))
+            / n;
+        let cov = points_3d.iter().fold(Matrix3::<f32>::zeros(), |a, p| {
+            let d = Vector3::from(*p) - c;
+            a + d * d.transpose()
+        });
+        let eig = cov.symmetric_eigenvalues();
+        let mut sorted = [eig[0], eig[1], eig[2]];
+        sorted.sort_by(f32::total_cmp);
+        let (mid, big) = (sorted[1], sorted[2]);
+        // Spread below 1 nm, or second axis below 1e-4 of the first (variance ratio 1e-8): collinear.
+        if !big.is_finite() || (big / n).sqrt() < 1e-9 || mid < big * 1e-8 {
+            return Err(PoseError::DegenerateGeometry);
+        }
+    }
+    if let Some(first) = points_2d.first() {
+        let spread = points_2d
+            .iter()
+            .map(|p| (p[0] - first[0]).abs().max((p[1] - first[1]).abs()))
+            .fold(0.0_f32, f32::max);
+        if spread < 1e-3 {
+            return Err(PoseError::DegenerateGeometry);
+        }
+    }
+    Ok(())
 }
 
 /// Configuration for [`solve_pnp_ransac`].
@@ -57,6 +117,7 @@ pub fn solve_pnp(
             got: points_3d.len(),
         });
     }
+    validate_inputs(points_3d, points_2d, intrinsics)?;
 
     // Try planar homography (coplanar targets), true EPnP (general 3D for N >= 4), and DLT (N >= 6),
     // then refine each candidate with Levenberg–Marquardt and pick the lowest reprojection RMSE.
@@ -120,6 +181,7 @@ pub fn solve_pnp_ransac(
     if n < 4 {
         return Err(PoseError::InsufficientCorrespondences { needed: 4, got: n });
     }
+    validate_inputs(points_3d, points_2d, intrinsics)?;
     if n == 4 {
         return solve_pnp(points_3d, points_2d, intrinsics);
     }
@@ -233,7 +295,7 @@ fn init_epnp(
         let d = Vector3::from(*p) - c0;
         cov += d * d.transpose();
     }
-    let svd_cov = cov.svd(true, false);
+    let svd_cov = cov.try_svd(true, false, f32::EPSILON, MAX_SVD_ITERS)?;
     let u = svd_cov.u?;
     let s = svd_cov.singular_values;
     // If the smallest singular value is tiny, the points are planar (handled by init_planar_pnp).
@@ -277,7 +339,7 @@ fn init_epnp(
         }
     }
 
-    let svd_m = m.svd(false, true);
+    let svd_m = m.try_svd(false, true, f64::EPSILON, MAX_SVD_ITERS)?;
     let vt = svd_m.v_t?;
     let v0 = vt.row(vt.nrows() - 1);
 
@@ -360,7 +422,7 @@ fn init_planar_pnp(
         let d = Vector3::from(*p) - centroid;
         cov += d * d.transpose();
     }
-    let svd_cov = cov.svd(true, false);
+    let svd_cov = cov.try_svd(true, false, f32::EPSILON, MAX_SVD_ITERS)?;
     let u = svd_cov.u?;
     if svd_cov.singular_values[1] < 1e-8 {
         return None;
@@ -402,7 +464,7 @@ fn init_planar_pnp(
         a[(2 * i + 1, 8)] = v_n;
     }
 
-    let svd = a.svd(false, true);
+    let svd = a.try_svd(false, true, f64::EPSILON, MAX_SVD_ITERS)?;
     let vt = svd.v_t?;
     let h_row = vt.row(vt.nrows() - 1);
     let mut h = Matrix3::new(
@@ -477,7 +539,7 @@ fn init_dlt_pnp(
         a[(2 * i + 1, 11)] = -v;
     }
 
-    let svd = a.svd(false, true);
+    let svd = a.try_svd(false, true, f64::EPSILON, MAX_SVD_ITERS)?;
     let vt = svd.v_t?;
     let p = vt.row(vt.nrows() - 1);
     let mut r_raw = Matrix3::new(
@@ -498,7 +560,7 @@ fn init_dlt_pnp(
         t_raw = -t_raw;
     }
 
-    let r_svd = r_raw.svd(true, true);
+    let r_svd = r_raw.try_svd(true, true, f32::EPSILON, MAX_SVD_ITERS)?;
     let scale =
         (r_svd.singular_values[0] + r_svd.singular_values[1] + r_svd.singular_values[2]) / 3.0;
     if scale < 1e-6 {
@@ -520,7 +582,7 @@ fn init_dlt_pnp(
 }
 
 fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
-    let svd = m.svd(true, true);
+    let svd = m.try_svd(true, true, f32::EPSILON, MAX_SVD_ITERS)?;
     let u = svd.u?;
     let vt = svd.v_t?;
     let mut r = u * vt;
