@@ -112,9 +112,14 @@ pub fn solve_markerless_pose(
             .or_insert(*keypoint);
     }
 
+    // Fixed order (by keypoint id): HashMap iteration is random per instance and would make the
+    // solve (RANSAC sampling, float summation) differ between identical calls.
+    let mut detected_sorted: Vec<(u32, DetectedKeypoint)> = detected_by_id.into_iter().collect();
+    detected_sorted.sort_unstable_by_key(|(id, _)| *id);
+
     let mut points_3d = Vec::new();
     let mut points_2d = Vec::new();
-    for (id, point_2d) in detected_by_id {
+    for (id, point_2d) in detected_sorted {
         if let Some(point_3d) = model_by_id.get(&id) {
             points_3d.push(*point_3d);
             points_2d.push(point_2d.pixel);

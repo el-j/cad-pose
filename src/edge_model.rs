@@ -164,7 +164,11 @@ impl EdgeModel {
                 }
             }
 
-            for rec in edges.values() {
+            // HashMap iteration order is random per instance; sort so the same mesh always yields the
+            // same edge model (and the same subset when `max_points` truncates).
+            let mut records: Vec<&EdgeRecord> = edges.values().collect();
+            records.sort_unstable_by_key(|r| (r.a, r.b));
+            for rec in records {
                 let keep = match rec.normal_b {
                     None => config.include_boundaries,
                     Some(nb) => rec.normal_a.dot(&nb) <= cos_thresh,

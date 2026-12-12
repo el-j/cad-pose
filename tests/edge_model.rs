@@ -73,3 +73,51 @@ fn invalid_triangles_and_zero_budget_produce_empty_models() {
     );
     assert!(zero_budget.is_empty());
 }
+
+/// Edge extraction must not depend on `HashMap` iteration order: the same mesh gives the same model,
+/// including *which* edges survive when `max_points` truncates.
+#[test]
+fn extraction_is_deterministic_even_when_the_point_cap_truncates() {
+    let n = 14u32;
+    let mut vertices = Vec::new();
+    for y in 0..=n {
+        for x in 0..=n {
+            // A bumpy sheet, so many interior edges are creases too.
+            let z = if (x + y) % 3 == 0 { 0.4 } else { 0.0 };
+            vertices.push([x as f32, y as f32, z]);
+        }
+    }
+    let mut indices = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * (n + 1) + x;
+            indices.push([i, i + 1, i + n + 1]);
+            indices.push([i + 1, i + n + 2, i + n + 1]);
+        }
+    }
+    let config = EdgeConfig {
+        crease_angle_deg: 10.0,
+        sample_spacing: 0.25,
+        max_points: 150,
+        include_boundaries: true,
+    };
+    let build = || {
+        EdgeModel::from_tagged_submeshes(
+            &[TaggedSubmesh {
+                vertices: &vertices,
+                indices: &indices,
+                tag: 1,
+            }],
+            config,
+        )
+    };
+    let first = build();
+    assert_eq!(
+        first.len(),
+        150,
+        "the cap must actually truncate for this test to mean something"
+    );
+    for _ in 0..20 {
+        assert_eq!(build(), first);
+    }
+}
