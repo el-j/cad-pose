@@ -132,10 +132,10 @@ pub fn solve_markerless_pose_detailed(
 
     let mut model_by_id = HashMap::<u32, [f32; 3]>::new();
     for point in model_keypoints {
-        if let Some(previous) = model_by_id.insert(point.id, point.point)
-            && previous != point.point
-        {
-            return Err(PoseError::DuplicateModelKeypoint { id: point.id });
+        if let Some(previous) = model_by_id.insert(point.id, point.point) {
+            if previous != point.point {
+                return Err(PoseError::DuplicateModelKeypoint { id: point.id });
+            }
         }
     }
     let mut detected_by_id: HashMap<u32, DetectedKeypoint> = HashMap::new();
