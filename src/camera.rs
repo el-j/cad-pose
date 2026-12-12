@@ -97,12 +97,81 @@ impl PinholeIntrinsics {
         Some([self.fx * x + self.cx, self.fy * y + self.cy])
     }
 
-    /// Unprojects a 2D pixel coordinate into a normalized camera-frame ray `[x, y, 1.0]`.
+    /// Unprojects a 2D pixel coordinate into an approximately distortion-free normalized
+    /// camera-frame ray `[x, y, 1.0]`.
+    ///
+    /// Nonzero `k1`/`k2` values are inverted with fixed-count Newton iterations. Ambiguous
+    /// distortion models can have multiple inverse roots; callers should calibrate coefficients
+    /// whose forward mapping is monotonic over the camera field of view.
     #[must_use]
     pub fn unproject(&self, uv: [f32; 2]) -> [f32; 3] {
-        let x = (uv[0] - self.cx) / self.fx.max(1e-6);
-        let y = (uv[1] - self.cy) / self.fy.max(1e-6);
+        let mut x = (uv[0] - self.cx) / self.fx.max(1e-6);
+        let mut y = (uv[1] - self.cy) / self.fy.max(1e-6);
+        let distorted_radius = x.hypot(y);
+        if distorted_radius > 1e-9 && (self.k1 != 0.0 || self.k2 != 0.0) {
+            let mut radius = distorted_radius;
+            for _ in 0..8 {
+                let r2 = radius * radius;
+                let r4 = r2 * r2;
+                let radial = 1.0 + self.k1 * r2 + self.k2 * r4;
+                let derivative = radial + 2.0 * r2 * (self.k1 + 2.0 * self.k2 * r2);
+                if derivative.abs() < 1e-7 {
+                    break;
+                }
+                radius -= (radius * radial - distorted_radius) / derivative;
+            }
+            if radius.is_finite() && radius > 0.0 {
+                let correction = radius / distorted_radius;
+                x *= correction;
+                y *= correction;
+            }
+        }
         [x, y, 1.0]
+    }
+
+    /// Derivatives of pixel projection with respect to a left-multiplied SE(3) twist
+    /// `[wx, wy, wz, vx, vy, vz]`.
+    pub(crate) fn projection_jacobian(&self, p_cam: [f32; 3]) -> Option<[SVector<f32, 6>; 2]> {
+        if p_cam[2] <= 1e-6 {
+            return None;
+        }
+        let x = p_cam[0];
+        let y = p_cam[1];
+        let inv_z = 1.0 / p_cam[2];
+        let inv_z2 = inv_z * inv_z;
+        let mut du = SVector::<f32, 6>::new(
+            -x * y * inv_z2,
+            1.0 + x * x * inv_z2,
+            -y * inv_z,
+            inv_z,
+            0.0,
+            -x * inv_z2,
+        );
+        let mut dv = SVector::<f32, 6>::new(
+            -(1.0 + y * y * inv_z2),
+            x * y * inv_z2,
+            x * inv_z,
+            0.0,
+            inv_z,
+            -y * inv_z2,
+        );
+
+        if self.k1 != 0.0 || self.k2 != 0.0 {
+            let xn = x * inv_z;
+            let yn = y * inv_z;
+            let r2 = xn * xn + yn * yn;
+            let radial = 1.0 + self.k1 * r2 + self.k2 * r2 * r2;
+            let common = 2.0 * (self.k1 + 2.0 * self.k2 * r2);
+            let d_xd_d_xn = radial + common * xn * xn;
+            let cross = common * xn * yn;
+            let d_yd_d_yn = radial + common * yn * yn;
+            let undistorted_du = du;
+            let undistorted_dv = dv;
+            du = undistorted_du * d_xd_d_xn + undistorted_dv * cross;
+            dv = undistorted_du * cross + undistorted_dv * d_yd_d_yn;
+        }
+
+        Some([du * self.fx, dv * self.fy])
     }
 }
 
@@ -259,5 +328,51 @@ impl Pose6D {
             rotation: q,
             translation: Vector3::new(gt.x, gt.y, gt.z),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::{PinholeIntrinsics, Pose6D};
+    use nalgebra::SVector;
+
+    #[test]
+    fn projection_jacobian_matches_finite_difference_for_distorted_camera() {
+        let mut camera = PinholeIntrinsics::new(520.0, 460.0, 301.0, 219.0, 640, 480);
+        camera.k1 = 0.04;
+        camera.k2 = 0.006;
+        let point = [0.23, -0.17, 1.8];
+        let jacobian = camera
+            .projection_jacobian(point)
+            .expect("point should be in front of the camera");
+        let epsilon = 1e-4;
+
+        for column in 0..6 {
+            let mut positive = SVector::<f32, 6>::zeros();
+            let mut negative = SVector::<f32, 6>::zeros();
+            positive[column] = epsilon;
+            negative[column] = -epsilon;
+            let positive_pose = Pose6D::identity().apply_left_twist(&positive);
+            let negative_pose = Pose6D::identity().apply_left_twist(&negative);
+            let positive_uv = camera
+                .project(positive_pose.transform_point(point))
+                .expect("positive perturbation stays visible");
+            let negative_uv = camera
+                .project(negative_pose.transform_point(point))
+                .expect("negative perturbation stays visible");
+            for row in 0..2 {
+                let numerical = (positive_uv[row] - negative_uv[row]) / (2.0 * epsilon);
+                let tolerance = 0.02 + jacobian[row][column].abs() * 0.02;
+                assert!(
+                    (numerical - jacobian[row][column]).abs() < tolerance,
+                    "row={row} column={column} numerical={numerical} analytical={}",
+                    jacobian[row][column]
+                );
+            }
+        }
+
+        assert!(camera.projection_jacobian([0.0, 0.0, 0.0]).is_none());
     }
 }

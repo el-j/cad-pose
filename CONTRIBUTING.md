@@ -41,6 +41,11 @@ cargo test --manifest-path apps/linux/Cargo.toml --all-targets
 
 The Android app uses CameraX and the JNI bridge; its exact SDK/NDK build steps are documented in `apps/android/README.md`.
 
+For the root crate, add or update the matching `tests/<src-module>.rs` file. The repository keeps
+one dedicated integration test target per public source module in addition to broader end-to-end
+tests. Run `make check` for the complete fast gate, `make coverage` for source coverage, and
+`make bench` for the release-profile performance suite.
+
 ## Code expectations
 
 - Preserve `#![forbid(unsafe_code)]` unless an unsafe change is first discussed and approved.

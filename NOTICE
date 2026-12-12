@@ -1,8 +1,8 @@
 cad-pose
-Copyright 2026 el-j and the Repair Garage 3D contributors
+Copyright 2026 el-j and the cad-pose contributors
 
-This product includes software developed as part of the Repair Garage 3D
-and cad-pose open-source project (https://github.com/el-j/cad-pose).
+This product includes software developed as part of the cad-pose
+open-source project (https://github.com/el-j/cad-pose).
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -11,5 +11,5 @@ You may obtain a copy of the License at
     http://www.apache.org/licenses/LICENSE-2.0
 
 In accordance with Section 4(d) of the Apache License, Version 2.0, any
-redistribution of this software or derivative works (in source or binary form)
+redistribution of this software or derivative works in source or binary form
 must retain this NOTICE attribution.

@@ -23,7 +23,7 @@
    git push origin v0.1.0
    ```
 
-8. The `release.yml` workflow reruns release validation and publishes to crates.io through the protected `crates-io` environment.
+8. The `release.yml` workflow reruns release validation and publishes to crates.io through the protected `production` environment.
 9. The workflow creates the GitHub release from the tag and attaches the verified Android debug APK.
 10. Confirm the crates.io page, docs.rs build, GitHub release, downloadable APK, and badges. Check that `cargo add cad-pose` resolves to the intended version.
 

@@ -41,7 +41,7 @@ fn render_textured_quad_scene(
             if p.x.abs() <= hx && p.y.abs() <= hy {
                 img[y * w + x] = 22;
             } else {
-                // Subtle workshop checkerboard texture around the tag for KLT optical flow.
+                // Subtle checkerboard texture around the marker for KLT optical flow.
                 let gx = (p.x * 22.0).floor() as i32;
                 let gy = (p.y * 22.0).floor() as i32;
                 img[y * w + x] = if (gx + gy).rem_euclid(2) == 0 {

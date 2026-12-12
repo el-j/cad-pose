@@ -1,0 +1,27 @@
+//! Public pose error contract tests.
+
+use cad_pose::PoseError;
+
+#[test]
+fn all_pose_errors_have_stable_debug_clone_and_display_forms() {
+    let errors = [
+        PoseError::InsufficientCorrespondences { needed: 4, got: 3 },
+        PoseError::LengthMismatch {
+            len_3d: 5,
+            len_2d: 4,
+        },
+        PoseError::DegenerateGeometry,
+        PoseError::ImageSizeMismatch {
+            expected: 10,
+            got: 8,
+        },
+        PoseError::EmptyEdgeModel,
+        PoseError::NoVisibleEdges,
+    ];
+    for error in errors {
+        let cloned = error.clone();
+        assert_eq!(error, cloned);
+        assert!(!error.to_string().is_empty());
+        assert!(!format!("{error:?}").is_empty());
+    }
+}

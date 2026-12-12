@@ -162,7 +162,7 @@ fn edge_icp_survives_noise_clutter_and_30pct_occlusion() {
     );
     let mut gray = render_shaded_mesh(&verts, &tris, &gt, &k);
 
-    // Add deterministic pseudo-random camera noise (~±10 luma) + occluding wrench rectangle (~30% of object).
+    // Add deterministic pseudo-random camera noise (~±10 luma) + occluding rectangle (~30% of object).
     let mut state: u64 = 0x1234_5678_9ABC_DEF0;
     for px in &mut gray {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

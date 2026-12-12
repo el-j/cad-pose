@@ -2,7 +2,7 @@
 
 use crate::camera::{PinholeIntrinsics, Pose6D};
 use crate::error::PoseError;
-use nalgebra::{DMatrix, Matrix3, Matrix6, SVector, Vector3, Vector6};
+use nalgebra::{DMatrix, Matrix3, Matrix6, Vector3, Vector6};
 
 /// Result of a PnP solve, including final reprojection error.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,7 +187,7 @@ pub fn solve_pnp_ransac(
     })
 }
 
-/// Solves 6DoF pose for a rectangular planar target (e.g., a magnetic workshop fiducial tag)
+/// Solves 6DoF pose for a rectangular planar target (e.g., a printed fiducial marker)
 /// centered at the origin in the `Z = 0` plane, given its `[width, height]` and 4 detected 2D
 /// corners ordered `[top-left, top-right, bottom-right, bottom-left]`.
 pub fn solve_planar_quad(
@@ -552,28 +552,9 @@ fn refine_pnp_lm(
             let rx = proj[0] - p2[0];
             let ry = proj[1] - p2[1];
 
-            let inv_z = 1.0 / pc[2];
-            let inv_z2 = inv_z * inv_z;
-            let x = pc[0];
-            let y = pc[1];
-
-            // Analytical Jacobian of `pi(K * exp(xi^) * pc)` w.r.t. `xi = [wx, wy, wz, vx, vy, vz]`.
-            let j_u = SVector::<f32, 6>::new(
-                -intrinsics.fx * x * y * inv_z2,
-                intrinsics.fx * (1.0 + x * x * inv_z2),
-                -intrinsics.fx * y * inv_z,
-                intrinsics.fx * inv_z,
-                0.0,
-                -intrinsics.fx * x * inv_z2,
-            );
-            let j_v = SVector::<f32, 6>::new(
-                -intrinsics.fy * (1.0 + y * y * inv_z2),
-                intrinsics.fy * x * y * inv_z2,
-                intrinsics.fy * x * inv_z,
-                0.0,
-                intrinsics.fy * inv_z,
-                -intrinsics.fy * y * inv_z2,
-            );
+            let Some([j_u, j_v]) = intrinsics.projection_jacobian(pc) else {
+                continue;
+            };
 
             h += j_u * j_u.transpose() + j_v * j_v.transpose();
             g += j_u * rx + j_v * ry;

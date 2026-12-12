@@ -157,6 +157,22 @@ cargo add cad-pose --no-default-features
 
 The integration tests use deterministic synthetic frames, making the validation reproducible without camera hardware. Performance still depends on image size, sampled edge count, CPU, compiler profile, and scene conditions. Benchmark your target workload with `--release`.
 
+`make bench` runs Criterion benchmarks for PnP, RANSAC, the distance field, quad detection,
+session updates, and Edge-ICP. Indicative measurements from the current release candidate on an
+Apple M3 Pro (Rust 1.99.1, release profile) are:
+
+| Workload | Median |
+| --- | ---: |
+| Four-point PnP | 19.7 µs |
+| RANSAC PnP, eight points/one outlier | 1.69 ms |
+| Distance field, 640×480 step image | 7.33 ms |
+| Quad detect + solve, 320×240 | 330 µs |
+| `ArSession::update`, 320×240 | 609 µs |
+| Edge-ICP, 480×270 synthetic triangle | 2.45 ms |
+
+These are reproducible synthetic workloads, not universal camera guarantees. Use the benchmark
+suite and a representative hardware/device camera for production sizing.
+
 ## Project standards
 
 - [Contributing guide](CONTRIBUTING.md)
@@ -170,4 +186,4 @@ The integration tests use deterministic synthetic frames, making the validation 
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
-Distributions and derivative works must retain the attribution in [NOTICE](NOTICE), crediting `cad-pose`, `el-j`, and the Repair Garage 3D contributors as described there.
+Distributions and derivative works must retain the attribution in [NOTICE](NOTICE), crediting `cad-pose`, `el-j`, and the project contributors as described there.

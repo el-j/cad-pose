@@ -1,7 +1,7 @@
 //! Pure-Rust adaptive fiducial quad detector and 6DoF planar pose estimator.
 //!
-//! Detects dark rectangular/square calibration targets on light backgrounds (e.g., magnetic
-//! workshop tags or AprilTag-style borders) under uneven lighting using an integral-image local
+//! Detects dark rectangular/square calibration targets on light backgrounds (including
+//! AprilTag-style borders) under uneven lighting using an integral-image local
 //! threshold, connected-component analysis, convex hull quad fitting, and [`crate::solve_planar_quad`].
 
 use crate::camera::{PinholeIntrinsics, Pose6D};

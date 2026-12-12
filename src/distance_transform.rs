@@ -53,7 +53,11 @@ impl DistanceFieldWorkspace {
 
     /// Ensures internal buffers fit `width × height` without reallocating if already large enough.
     pub fn ensure_size(&mut self, width: usize, height: usize) {
-        let n = width * height;
+        let Some(n) = width.checked_mul(height) else {
+            self.width = 0;
+            self.height = 0;
+            return;
+        };
         let max_dim = width.max(height);
         self.width = width;
         self.height = height;
@@ -80,7 +84,8 @@ impl DistanceFieldWorkspace {
     /// Computes a 3×3 Gaussian blur, Sobel gradient magnitude threshold, and exact O(N) 2D
     /// Euclidean Distance Transform on `gray` (`width × height`).
     ///
-    /// Returns the number of detected edge pixels.
+    /// Returns the number of detected edge pixels. If the buffer is too short or the dimensions
+    /// overflow, this returns `0` and leaves the active distance field set to infinity.
     pub fn compute_from_gray(
         &mut self,
         gray: &[u8],
@@ -89,14 +94,20 @@ impl DistanceFieldWorkspace {
         grad_threshold: u32,
     ) -> usize {
         self.ensure_size(width, height);
+        let Some(n) = width.checked_mul(height) else {
+            return 0;
+        };
+        if gray.len() < n {
+            let active_len = n.min(self.dt.len());
+            self.dt[..active_len].fill(DT_INF.sqrt());
+            return 0;
+        }
         if width < 3 || height < 3 {
-            let n = width * height;
             self.dt[..n].fill(DT_INF.sqrt());
             return 0;
         }
 
         // 1. Separable 3x3 binomial blur `[1 2 1; 2 4 2; 1 2 1] / 16`.
-        let n = width * height;
         self.blur[..n].copy_from_slice(&gray[..n]);
         for y in 1..(height - 1) {
             let row = y * width;
@@ -118,7 +129,7 @@ impl DistanceFieldWorkspace {
 
         // 2. Sobel gradients + 1-pixel Non-Maximum Suppression (NMS) for razor-sharp edge crests.
         //    When `grad_threshold == 0`, automatically selects an adaptive threshold from the
-        //    image's gradient distribution (handles dark engine bays and bright sunlight alike).
+        //    image's gradient distribution (handles low-light and bright scenes alike).
         self.mag_sq[..n].fill(0);
         self.edges[..n].fill(0);
         let mut sum_mag_sq: u64 = 0;
@@ -359,7 +370,15 @@ where
 }
 
 /// Downsamples a grayscale image by 2× (box filter) into `dst` without heap allocation.
+///
+/// Returns `(0, 0)` if the source buffer is too short or the dimensions overflow.
 pub fn downsample_2x(src: &[u8], width: usize, height: usize, dst: &mut Vec<u8>) -> (usize, usize) {
+    let Some(expected) = width.checked_mul(height) else {
+        return (0, 0);
+    };
+    if src.len() < expected {
+        return (0, 0);
+    }
     let hw = width / 2;
     let hh = height / 2;
     let n = hw * hh;

@@ -26,8 +26,6 @@ pub enum TrackingState {
     Tracking,
     /// Tracking is temporarily paused or lost; pose should not be assumed accurate.
     Paused,
-    /// Session or anchor has permanently stopped and will not resume tracking.
-    Stopped,
 }
 
 /// Diagnostic reason when [`TrackingState`] is [`TrackingState::Paused`], mirroring ARCore's
@@ -41,8 +39,6 @@ pub enum TrackingFailureReason {
     BadState,
     /// Camera image is too dark to extract reliable edges or KLT corners.
     InsufficientLight,
-    /// Rapid camera motion exceeded the optical-flow / Edge-ICP capture basin.
-    ExcessiveMotion,
     /// Too few visual features or CAD edges matched in the current view.
     InsufficientFeatures,
 }
@@ -121,7 +117,7 @@ pub enum LightEstimateState {
 pub struct LightEstimate {
     /// Validity of this estimate.
     pub state: LightEstimateState,
-    /// Average normalized pixel intensity in `0.0..=1.0` (`0.5` ≈ neutral shop lighting).
+    /// Average normalized pixel intensity in `0.0..=1.0` (`0.5` approximately neutral lighting).
     pub pixel_intensity: f32,
     /// Recommended ambient light multiplier (`0.35..=1.6`) for matching 3D overlay brightness.
     pub ambient_scale: f32,
@@ -153,11 +149,11 @@ pub struct PointCloud {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum PlaneType {
-    /// Horizontal surface facing upward (e.g., garage floor, workbench, hood).
+    /// Horizontal surface facing upward (e.g., a floor or tabletop).
     HorizontalUpwardFacing,
-    /// Horizontal surface facing downward (e.g., underbody, lift ceiling).
+    /// Horizontal surface facing downward (e.g., a ceiling or underside).
     HorizontalDownwardFacing,
-    /// Vertical surface (e.g., fender, door panel, wall).
+    /// Vertical surface (e.g., a wall or upright panel).
     Vertical,
 }
 
@@ -270,7 +266,7 @@ impl ArCamera {
         let n = near.max(1e-4);
         let f = far.max(n + 1e-2);
 
-        let sx = 2.0 * self.intrinsics.fx / w;
+        let sx = -(2.0 * self.intrinsics.fx / w);
         let sy = 2.0 * self.intrinsics.fy / h;
         let ox = 1.0 - 2.0 * self.intrinsics.cx / w;
         let oy = 2.0 * self.intrinsics.cy / h - 1.0;
@@ -371,6 +367,9 @@ impl ArFrame {
 
         // 1. Intersect detected fiducial quad planes (Z = 0 in quad frame).
         for q in &self.detected_quads {
+            if !point_in_convex_polygon([u, v], &q.corners) {
+                continue;
+            }
             let inv_q = q.pose.inverse();
             let o = inv_q.translation;
             let d = inv_q.rotation * ray_cam;
@@ -380,7 +379,10 @@ impl ArFrame {
                     let hit_cam = ray_cam * t;
                     let hit_obj = cam_to_obj.transform_point([hit_cam.x, hit_cam.y, hit_cam.z]);
                     hits.push(HitResult {
-                        hit_pose: Pose6D::from_parts(q.pose.rotation, Vector3::from(hit_obj)),
+                        hit_pose: Pose6D::from_parts(
+                            nalgebra::UnitQuaternion::identity(),
+                            Vector3::from(hit_obj),
+                        ),
                         distance: t,
                         trackable: TrackableKind::FiducialQuad,
                     });
@@ -427,9 +429,46 @@ impl ArFrame {
             }
         }
 
+        // 3. Fall back to an estimated reference surface at the tracked object origin. This
+        // keeps hit testing useful for fiducial-only sessions and reports that it is an estimate.
+        if hits.is_empty() {
+            let center_obj = Vector3::zeros();
+            let plane_n = (ray_origin_obj - center_obj).normalize();
+            let denom = ray_dir_obj.dot(&plane_n);
+            if denom.abs() > 1e-5 {
+                let t = (center_obj - ray_origin_obj).dot(&plane_n) / denom;
+                if t > 0.02 {
+                    let hit_obj = ray_origin_obj + ray_dir_obj * t;
+                    hits.push(HitResult {
+                        hit_pose: Pose6D::from_parts(nalgebra::UnitQuaternion::identity(), hit_obj),
+                        distance: t,
+                        trackable: TrackableKind::EstimatedSurface,
+                    });
+                }
+            }
+        }
+
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
     }
+}
+
+fn point_in_convex_polygon(point: [f32; 2], polygon: &[[f32; 2]; 4]) -> bool {
+    let mut sign = 0.0_f32;
+    for index in 0..polygon.len() {
+        let a = polygon[index];
+        let b = polygon[(index + 1) % polygon.len()];
+        let cross = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]);
+        if cross.abs() <= 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
 }
 
 /// Top-level pure-Rust AR tracking session, designed as an ergonomic Rust counterpart to Google
@@ -479,7 +518,14 @@ impl ArSession {
 
     /// Updates session configuration at runtime.
     pub fn configure(&mut self, config: SessionConfig) {
+        let vio_config_changed = self.config.vio != config.vio;
         self.config = config;
+        if vio_config_changed {
+            self.vio = VisualInertialTracker::new(config.vio);
+            if self.locked {
+                self.vio.set_pose(self.pose);
+            }
+        }
     }
 
     /// Attaches or replaces the 3D CAD [`EdgeModel`] used for Edge-ICP refinement and hit testing.

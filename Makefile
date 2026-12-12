@@ -1,0 +1,119 @@
+.DEFAULT_GOAL := help
+
+CARGO ?= cargo
+ANDROID_BUILD := ./apps/android/scripts/build-android.sh
+
+.PHONY: help fmt fmt-check lint fix test test-layout test-msrv docs package check quality
+.PHONY: examples pnp synthetic ar linux native-apps android coverage mutate bench
+.PHONY: clean update audit deny
+
+help: ## Show available tasks
+	@awk 'BEGIN {FS = ":.*## "; printf "cad-pose tasks:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+fmt: ## Format crate and app Rust sources
+	$(CARGO) fmt --all
+	$(CARGO) fmt --manifest-path apps/native-demo-core/Cargo.toml --all
+	$(CARGO) fmt --manifest-path apps/linux/Cargo.toml --all
+	$(CARGO) fmt --manifest-path apps/android-rust/Cargo.toml --all
+
+fmt-check: ## Check all Rust formatting
+	$(CARGO) fmt --all --check
+	$(CARGO) fmt --manifest-path apps/native-demo-core/Cargo.toml --all --check
+	$(CARGO) fmt --manifest-path apps/linux/Cargo.toml --all --check
+	$(CARGO) fmt --manifest-path apps/android-rust/Cargo.toml --all --check
+
+lint: ## Run Clippy with warnings denied
+	$(CARGO) clippy --all-targets --all-features -- -D warnings
+	$(CARGO) clippy --manifest-path apps/native-demo-core/Cargo.toml --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path apps/linux/Cargo.toml --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path apps/android-rust/Cargo.toml --all-targets -- -D warnings
+
+fix: ## Apply Clippy fixes to the crate (review resulting diff)
+	$(CARGO) clippy --fix --all-targets --all-features --allow-dirty --allow-staged -- -D warnings
+
+test: ## Run all crate targets and feature configurations
+	$(CARGO) test --all-targets --all-features
+	$(CARGO) test --all-targets --no-default-features
+
+test-msrv: ## Test every Rust target on the declared Rust 1.85 MSRV
+	$(CARGO) +1.85 test --all-targets --all-features
+	$(CARGO) +1.85 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
+	$(CARGO) +1.85 test --manifest-path apps/linux/Cargo.toml --all-targets
+	$(CARGO) +1.85 test --manifest-path apps/android-rust/Cargo.toml --all-targets
+
+test-layout: ## Enforce one test file per source module and source-size/stub policy
+	@for source in src/*.rs; do \
+		module=$$(basename "$$source" .rs); \
+		test -f "tests/$$module.rs" || { echo "missing tests/$$module.rs" >&2; exit 1; }; \
+	done
+	@for source in $$(find src tests examples apps benches -type f -name '*.rs' ! -path '*/target/*'); do \
+		lines=$$(wc -l < "$$source"); \
+		if [ "$$lines" -gt 1000 ]; then echo "boss file ($$lines lines): $$source" >&2; exit 1; fi; \
+	done
+	@if grep -R -n -E 'TODO|FIXME|todo!|unimplemented!' src tests examples apps benches --include='*.rs' --include='*.kt' --exclude-dir=target --exclude-dir=build --exclude-dir=.gradle; then \
+		echo "placeholder or unfinished implementation found" >&2; exit 1; \
+	fi
+
+docs: ## Build rustdoc with warnings denied
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --no-deps --all-features
+
+package: ## Verify the crates.io package
+	$(CARGO) package --allow-dirty
+
+check: fmt-check lint test test-layout docs package native-apps ## Run all fast release checks
+
+quality: check coverage mutate ## Run release, coverage, and mutation gates
+
+examples: pnp synthetic ar ## Build and run every synthetic example
+
+pnp: ## Run PnP and quad example
+	$(CARGO) run --release --example pnp_and_quad
+
+synthetic: ## Run synthetic Edge-ICP example
+	$(CARGO) run --release --example synthetic_track
+
+ar: ## Run AR-session example
+	$(CARGO) run --release --example ar_session_demo
+
+native-apps: ## Test the shared, Linux, and Android Rust layers
+	$(CARGO) test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
+	$(CARGO) test --manifest-path apps/linux/Cargo.toml --all-targets
+	$(CARGO) test --manifest-path apps/android-rust/Cargo.toml --all-targets
+
+linux: ## Launch the Linux camera demo
+	$(CARGO) run --release --manifest-path apps/linux/Cargo.toml
+
+android: ## Build all Android JNI ABIs and the debug APK
+	$(ANDROID_BUILD)
+
+coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
+	@mkdir -p target/llvm-cov
+	$(CARGO) llvm-cov --all-targets --all-features --lcov --output-path target/llvm-cov/lcov.info
+
+mutate: ## Run mutation tests (requires cargo-mutants)
+	$(CARGO) mutants --all-features --jobs 6 --timeout 30 --minimum-test-timeout 2
+
+bench: ## Run Criterion PnP, distance-field, session, and ICP benchmarks
+	$(CARGO) bench --bench core
+
+audit: ## Audit dependencies for vulnerabilities (requires cargo-audit)
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --ignore RUSTSEC-2024-0436
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/native-demo-core/Cargo.lock --ignore RUSTSEC-2024-0436
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/linux/Cargo.lock --ignore RUSTSEC-2024-0436
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/android-rust/Cargo.lock --ignore RUSTSEC-2024-0436
+
+deny: ## Check dependency and license policy (requires cargo-deny)
+	$(CARGO) deny check
+
+update: ## Update every standalone Cargo lockfile
+	$(CARGO) update
+	$(CARGO) update --manifest-path apps/native-demo-core/Cargo.toml
+	$(CARGO) update --manifest-path apps/linux/Cargo.toml
+	$(CARGO) update --manifest-path apps/android-rust/Cargo.toml
+
+clean: ## Remove Rust and Gradle build products
+	$(CARGO) clean
+	$(CARGO) clean --manifest-path apps/native-demo-core/Cargo.toml
+	$(CARGO) clean --manifest-path apps/linux/Cargo.toml
+	$(CARGO) clean --manifest-path apps/android-rust/Cargo.toml
+	(cd apps/android && ./gradlew clean)

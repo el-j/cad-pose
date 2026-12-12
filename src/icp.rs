@@ -4,7 +4,7 @@ use crate::camera::{PinholeIntrinsics, Pose6D};
 use crate::distance_transform::{DistanceFieldWorkspace, downsample_2x};
 use crate::edge_model::EdgeModel;
 use crate::error::PoseError;
-use nalgebra::{Matrix6, SVector, Vector6};
+use nalgebra::{Matrix6, Vector6};
 
 /// Tuning parameters for [`refine_edge_icp_with_config`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,14 +250,12 @@ fn run_level(
 
             // Soft orientation consistency: the DT gradient points perpendicular to the image edge.
             // Down-weight matches where the projected CAD tangent aligns with the DT gradient.
-            let inv_z = 1.0 / pc[2];
-            let inv_z2 = inv_z * inv_z;
-            let x = pc[0];
-            let y = pc[1];
-
             let dir_c = pose.transform_vector(pt.dir);
-            let tu = intrinsics.fx * (dir_c[0] * inv_z - x * dir_c[2] * inv_z2);
-            let tv = intrinsics.fy * (dir_c[1] * inv_z - y * dir_c[2] * inv_z2);
+            let Some([j_u, j_v]) = intrinsics.projection_jacobian(pc) else {
+                continue;
+            };
+            let tu = j_u[3] * dir_c[0] + j_u[4] * dir_c[1] + j_u[5] * dir_c[2];
+            let tv = j_v[3] * dir_c[0] + j_v[4] * dir_c[1] + j_v[5] * dir_c[2];
             let t_norm = (tu * tu + tv * tv).sqrt();
             let orient_w = if t_norm > 1e-4 {
                 let cos_align = ((du * tu + dv * tv) / (g_norm * t_norm)).abs();
@@ -277,22 +275,6 @@ fn run_level(
             let w = robust_w * orient_w;
 
             // Chain rule: J_d = du * J_u + dv * J_v (1x6).
-            let j_u = SVector::<f32, 6>::new(
-                -intrinsics.fx * x * y * inv_z2,
-                intrinsics.fx * (1.0 + x * x * inv_z2),
-                -intrinsics.fx * y * inv_z,
-                intrinsics.fx * inv_z,
-                0.0,
-                -intrinsics.fx * x * inv_z2,
-            );
-            let j_v = SVector::<f32, 6>::new(
-                -intrinsics.fy * (1.0 + y * y * inv_z2),
-                intrinsics.fy * x * y * inv_z2,
-                intrinsics.fy * x * inv_z,
-                0.0,
-                intrinsics.fy * inv_z,
-                -intrinsics.fy * y * inv_z2,
-            );
             let j = j_u * du + j_v * dv;
 
             h += (j * j.transpose()) * w;
