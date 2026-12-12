@@ -73,6 +73,30 @@ The published crate includes complete, executable examples:
 
 The examples are also built by CI with all targets, so they remain usable as the API changes.
 
+## Markerless object lock
+
+A marker is only one way to initialize pose. It is not required if an application can supply
+detector keypoints for the exact CAD object:
+
+1. Use a dedicated pure-Rust object detector/segmentation runtime such as an ONNX-oriented
+   Rust crate.
+2. Train or configure it for the target part, producing at least four stable semantic keypoints
+   per detected instance.
+3. Map each detector keypoint ID to the corresponding 3D [`ModelKeypoint`](https://docs.rs/cad-pose/latest/cad_pose/struct.ModelKeypoint.html).
+4. Pass the decoded [`ObjectDetection`](https://docs.rs/cad-pose/latest/cad_pose/struct.ObjectDetection.html)
+   to `ArSession::lock_from_object_detection`.
+5. `cad-pose` solves robust PnP and continues with its existing Edge-ICP/VIO tracking.
+
+`cad-pose` deliberately does **not** own model loading, neural-network operators, dataset
+handling, or YOLO post-processing. Those are detector-runtime concerns already solved by other
+Rust crates. A bounding box alone cannot initialize 6DoF CAD pose reliably; stable keypoints,
+segmentation-to-CAD correspondence, or a dedicated pose model is required.
+
+Google Video Intelligence can provide 2D labels and boxes over cloud video, including an AutoML
+streaming mode, but it is a cloud service and does not provide CAD-instance 6DoF pose. It can
+therefore be an external detector adapter, not the on-device tracking implementation used by this
+crate.
+
 ## Native AR demo apps
 
 For a real camera workflow, the repository includes native demo applications for:

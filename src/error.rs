@@ -43,4 +43,13 @@ pub enum PoseError {
     /// No visible edge points projected inside the image frame.
     #[error("no visible edge points projected inside the camera image")]
     NoVisibleEdges,
+
+    /// Markerless initialization found too few valid detector/CAD correspondences.
+    #[error("insufficient markerless correspondences: need at least {needed}, got {got}")]
+    InsufficientMarkerlessCorrespondences {
+        /// Minimum number of correspondences required.
+        needed: usize,
+        /// Number of valid detector/CAD keypoint pairs found.
+        got: usize,
+    },
 }

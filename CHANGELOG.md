@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Added backend-independent markerless pose initialization from detector keypoints to CAD 3D
+  keypoints via `ObjectDetection`, `ModelKeypoint`, and `ArSession::lock_from_object_detection`.
 - Added radial-distortion inversion and distortion-aware PnP/Edge-ICP Jacobians.
 - Corrected rendering projection orientation and bounded fiducial hit testing to marker pixels.
 - Reoriented detected planes toward the camera for physically meaningful upward/downward classification.

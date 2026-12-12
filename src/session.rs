@@ -10,6 +10,9 @@ use crate::edge_model::EdgeModel;
 use crate::error::PoseError;
 use crate::filter::PoseSmoother;
 use crate::icp::{AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp_with_config};
+use crate::object_detection::{
+    MarkerlessConfig, ModelKeypoint, ObjectDetection, solve_markerless_pose,
+};
 use crate::pnp::{PnpSolution, solve_pnp};
 use crate::quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads};
 use crate::session_geometry::{detect_planes_ransac, estimate_lighting, point_in_convex_polygon};
@@ -563,6 +566,24 @@ impl ArSession {
         self.last_intrinsics = *intrinsics;
         self.lock_pose(sol.pose);
         Ok(sol)
+    }
+
+    /// Initializes/locks tracking from a markerless detector result and stable CAD keypoint IDs.
+    ///
+    /// This API intentionally accepts decoded detector output rather than depending on a
+    /// particular ML framework or duplicating object-detection runtimes. Use a dedicated pure-Rust
+    /// detector crate to produce [`ObjectDetection`] values, then let this crate solve pose.
+    pub fn lock_from_object_detection(
+        &mut self,
+        detection: &ObjectDetection,
+        model_keypoints: &[ModelKeypoint],
+        intrinsics: &PinholeIntrinsics,
+        config: MarkerlessConfig,
+    ) -> Result<PnpSolution, PoseError> {
+        let solution = solve_markerless_pose(detection, model_keypoints, intrinsics, config)?;
+        self.last_intrinsics = *intrinsics;
+        self.lock_pose(solution.pose);
+        Ok(solution)
     }
 
     /// Creates a new world-locked [`Anchor`] at `pose`, mirroring `Session.createAnchor(pose)`.
