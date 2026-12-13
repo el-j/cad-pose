@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>cad-pose moving marker test</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: white; }
+    svg { width: 100vw; height: 100vh; display: block; }
+    .moving {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: marker-motion 16s ease-in-out infinite;
+    }
+    @keyframes marker-motion {
+      0% { transform: translate(0, 0) rotate(0deg); }
+      20% { transform: translate(-30px, -25px) rotate(12deg); }
+      40% { transform: translate(-55px, 35px) rotate(-20deg); }
+      60% { transform: translate(20px, 50px) rotate(32deg); }
+      80% { transform: translate(45px, -15px) rotate(-12deg); }
+      100% { transform: translate(0, 0) rotate(0deg); }
+    }
+  </style>
+</head>
+<body>
+  <svg viewBox="0 0 640 360" xmlns="http://www.w3.org/2000/svg">
+    <rect width="640" height="360" fill="white"/>
+    <rect class="moving" x="240" y="100" width="160" height="160" fill="black"/>
+  </svg>
+</body>
+</html>

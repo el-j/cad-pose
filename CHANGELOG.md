@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-13
+
+### Added
+
+- Stable unidentified-marker selection with ambiguity telemetry and a configurable
+  `visual_fallback_timeout_ns`.
+- `MarkerDefinition`, `IdentifiedMarkerObservation`, `solve_identified_marker`, and
+  `ArSession::lock_from_identified_marker` for externally decoded marker IDs.
+- `MarkerModelDefinition`, `IdentifiedMarkerSolution`, and `solve_identified_markers` for
+  simultaneous identified targets with different quadrilateral shapes and physical layouts.
+- Per-frame selected quad, candidate count, ambiguity, marker age, and explicit
+  `AmbiguousMarkers` / `MarkerTimeout` failure reasons.
+- Android Camera2 intrinsics/distortion fallback handling and live gyroscope/accelerometer input.
+- Android tap-to-focus/meter controls, a scenario selector/reset UI, and multi-candidate cube
+  rendering for single, moving, multiple, continuity, and marker-loss test cases.
+
 ## [0.3.1] - 2026-12-13
 
 ### Fixed
@@ -129,7 +145,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Deterministic integration tests and runnable synthetic examples.
 - Native Android CameraX/JNI and Linux V4L2 applications using live room camera tracking.
 
-[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/el-j/cad-pose/releases/tag/v0.3.2
 [0.3.1]: https://github.com/el-j/cad-pose/releases/tag/v0.3.1
 [0.3.0]: https://github.com/el-j/cad-pose/releases/tag/v0.3.0
 [0.2.0]: https://github.com/el-j/cad-pose/releases/tag/v0.2.0

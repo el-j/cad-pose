@@ -207,8 +207,9 @@ fn status_text(frame: &DemoFrame) -> String {
         .map(|value| format!(" | area {value:.0} px2"))
         .unwrap_or_default();
     format!(
-        "{:?} | marker {}{}{} | light {:.2} | points {} | planes {}",
+        "{:?} ({:?}) | marker {}{}{} | candidates {} | ambiguous {} | age {:?} | light {:.2} | points {} | planes {}",
         frame.state,
+        frame.failure_reason,
         if frame.marker_detected {
             "found"
         } else {
@@ -216,6 +217,9 @@ fn status_text(frame: &DemoFrame) -> String {
         },
         fit,
         area,
+        frame.quad_candidate_count,
+        frame.marker_ambiguous,
+        frame.marker_age_ns,
         frame.light,
         frame.point_count,
         frame.plane_count,

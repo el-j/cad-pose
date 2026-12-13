@@ -79,6 +79,29 @@ pub enum PoseError {
         id: u32,
     },
 
+    /// An externally decoded marker ID did not match the selected physical marker definition.
+    #[error("marker id mismatch: definition expects {expected}, observation has {got}")]
+    MarkerIdMismatch {
+        /// Marker ID in the physical definition.
+        expected: u64,
+        /// Marker ID in the detector observation.
+        got: u64,
+    },
+
+    /// An identified-marker batch contains an ID with no matching physical definition.
+    #[error("no marker definition exists for id {id}")]
+    UnknownMarkerDefinition {
+        /// Unknown marker ID.
+        id: u64,
+    },
+
+    /// More than one physical definition or observation used the same marker ID.
+    #[error("duplicate marker id {id}")]
+    DuplicateMarkerId {
+        /// Duplicated stable marker ID.
+        id: u64,
+    },
+
     /// An input coordinate was NaN, infinite or implausibly large (above 1e15).
     #[error("input contains a non-finite or out-of-range coordinate")]
     NonFiniteInput,

@@ -71,6 +71,7 @@ The published crate includes complete, executable examples:
 | [`synthetic_track.rs`](examples/synthetic_track.rs) | Synthetic mesh rendering plus Edge-ICP refinement | `cargo run --release --example synthetic_track` |
 | [`ar_session_demo.rs`](examples/ar_session_demo.rs) | AR-session lifecycle, quad lock, VIO, light estimate, point cloud, planes, hit test, and anchors | `cargo run --release --example ar_session_demo` |
 | [`markerless_pose.rs`](examples/markerless_pose.rs) | Detector keypoint handoff, robust markerless pose, RMSE, and inlier fraction | `cargo run --release --example markerless_pose` |
+| [`multi_object_adapter.rs`](examples/multi_object_adapter.rs) | Simulated living-room/kitchen detector output to independent multi-object 3D poses | `cargo run --release --example multi_object_adapter` |
 
 The examples are also built by CI with all targets, so they remain usable as the API changes.
 
@@ -88,6 +89,16 @@ detector keypoints for the exact CAD object:
    to `ArSession::lock_from_object_detection`, or solve and gate the detailed result first.
 5. `cad-pose` solves robust PnP and continues with its existing Edge-ICP/VIO tracking.
 
+When a platform or external fiducial library already decodes marker identity, pass its
+`IdentifiedMarkerObservation` and the matching `MarkerDefinition` to
+`ArSession::lock_from_identified_marker`. The crate intentionally decodes no AprilTag, ArUco,
+barcode, or custom payload; it only solves pose from the stable identity, corners, intrinsics,
+and physical marker dimensions.
+
+Use `solve_identified_marker_model` for a single arbitrary four-corner shape, or
+`solve_identified_markers` for a batch of markers with different IDs, sizes, and corner layouts.
+The result contains one independent object-to-camera pose per marker, including reprojection RMSE.
+
 Use `solve_markerless_pose_detailed` when the application also needs fit-quality diagnostics:
 the returned `MarkerlessSolution` includes the offered correspondence count, PnP RMSE, and
 `inlier_fraction()`. RMSE alone is not sufficient for a four-point fit, because an exact
@@ -102,6 +113,33 @@ Google Video Intelligence can provide 2D labels and boxes over cloud video, incl
 streaming mode, but it is a cloud service and does not provide CAD-instance 6DoF pose. It can
 therefore be an external detector adapter, not the on-device tracking implementation used by this
 crate.
+
+### Real-world object recognition is an adapter responsibility
+
+Finding a chair, kettle, car part, or person in arbitrary room imagery requires a semantic
+detector model. That remains deliberately outside `cad-pose`, which should not duplicate ML
+runtimes or model-specific YOLO/NMS output parsing. Current pure-Rust options for that adapter
+include:
+
+- [`rten`](https://crates.io/crates/rten) or [`tract-onnx`](https://crates.io/crates/tract-onnx)
+  to run ONNX models without C/C++ dependencies.
+- [`candle-core`](https://crates.io/crates/candle-core) for custom pure-Rust networks.
+- [`imageproc`](https://crates.io/crates/imageproc) and `rten-imageproc` for image operations.
+- [`kornia-apriltag`](https://crates.io/crates/kornia-apriltag) for pure-Rust identified fiducials.
+- [`ort`](https://crates.io/crates/ort) when maximum ONNX Runtime provider support is more
+  important than keeping the final application free of native dependencies.
+
+The integration boundary is:
+
+1. The external model finds instances and stable semantic keypoints.
+2. The adapter maps each class/instance ID to CAD model keypoints in model units.
+3. `solve_identified_shapes` or `solve_markerless_pose_detailed` estimates independent 6DoF poses.
+4. Gate fit quality with `MarkerlessAcceptance` / `PoseGate`.
+5. Refine each accepted pose with `refine_edge_icp` and continue tracking.
+
+The demo's current dark-square detector is a useful no-ML fixture, not a general room-object
+recognizer. See [`apps/test-scenes/`](apps/test-scenes/) for single, moving, multi-marker,
+ambiguity, continuity, and marker-loss test cases.
 
 For production markerless initialization, gate `MarkerlessSolution::quality()` with
 `MarkerlessAcceptance`, feed the pose through `PoseGate` for temporal stability, and commit the
@@ -141,6 +179,13 @@ The cube is intentionally marker-relative: move around it while keeping the mark
 apps are not room-scale SLAM and do not persist freely placed content, reconstruct room geometry,
 or provide occlusion. Visual tracking may continue briefly after the marker leaves view, with
 drift expected.
+
+Automatic quad sessions now apply target continuity: cold-starts with multiple similarly sized
+unidentified quads report `AmbiguousMarkers`, and a previously selected quad is matched by
+screen-space continuity instead of switching to the largest candidate. After the marker leaves
+view, `visual_fallback_timeout_ns` limits unvalidated drift; the app reports `MarkerTimeout`.
+Each `ArFrame` exposes candidate count, ambiguity, selected quad, and marker age for application
+UX and diagnostics.
 
 The `apps/` tree is intentionally excluded from the small crates.io package; it remains available in the GitHub source repository as a full-system integration example.
 

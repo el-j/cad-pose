@@ -473,3 +473,245 @@ fn gated_markerless_solution_can_be_locked_without_resolving() {
     assert_eq!(predicted.intrinsics(), camera);
     assert_eq!(predicted.object_to_camera(), solution.pnp.pose);
 }
+
+fn two_quad_frame(
+    width: usize,
+    height: usize,
+    left_center: [usize; 2],
+    right_center: [usize; 2],
+    size: usize,
+) -> Vec<u8> {
+    let mut image = vec![220_u8; width * height];
+    for center in [left_center, right_center] {
+        let x0 = center[0].saturating_sub(size / 2);
+        let y0 = center[1].saturating_sub(size / 2);
+        for y in y0..(y0 + size).min(height) {
+            for x in x0..(x0 + size).min(width) {
+                image[y * width + x] = 20;
+            }
+        }
+    }
+    image
+}
+
+#[test]
+fn ambiguous_quads_do_not_cold_lock_and_existing_target_keeps_continuity() {
+    let width = 320usize;
+    let height = 240usize;
+    let camera = PinholeIntrinsics::new(360.0, 360.0, 160.0, 120.0, 320, 240);
+    let image = two_quad_frame(width, height, [100, 120], [220, 120], 60);
+    let mut session = ArSession::new(SessionConfig {
+        enable_quad_detection: true,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        marker_switch_area_gain: 1.35,
+        ..SessionConfig::default()
+    });
+    session.resume();
+
+    let ambiguous = session.update(&image, width, height, 1_000, &camera);
+    assert!(ambiguous.marker_ambiguous());
+    assert_eq!(ambiguous.quad_candidate_count(), 2);
+    assert_eq!(ambiguous.selected_quad(), None);
+    assert_eq!(
+        ambiguous.camera().tracking_failure_reason(),
+        TrackingFailureReason::AmbiguousMarkers
+    );
+
+    let image = two_quad_frame(width, height, [95, 120], [220, 120], 60);
+    let one = session.update(&image, width, height, 2_000, &camera);
+    assert!(
+        one.marker_ambiguous(),
+        "equal-area unencoded markers must not choose arbitrary target"
+    );
+    session.configure(SessionConfig {
+        marker_switch_area_gain: 1.0,
+        ..session_config_for_quad_continuity()
+    });
+    let locked = session.update(&image, width, height, 3_000, &camera);
+    assert!(locked.selected_quad().is_some());
+    let initial_center = locked.selected_quad().unwrap().center_px();
+
+    // Move the other marker significantly larger. Continuity keeps the initially selected target.
+    let mut moved = vec![220_u8; width * height];
+    for y in 75..165 {
+        for x in 55..145 {
+            moved[y * width + x] = 20;
+        }
+    }
+    for y in 45..195 {
+        for x in 170..320 {
+            moved[y * width + x] = 20;
+        }
+    }
+    let tracked = session.update(&moved, width, height, 4_000, &camera);
+    let selected = tracked
+        .selected_quad()
+        .expect("previous target should remain selected");
+    assert!(
+        selected.center_px()[0] < 160.0,
+        "session switched from left target to larger right target"
+    );
+    assert!(
+        (selected.center_px()[0] - initial_center[0]).abs()
+            < SessionConfig::default().marker_match_max_px
+    );
+}
+
+fn session_config_for_quad_continuity() -> SessionConfig {
+    SessionConfig {
+        enable_quad_detection: true,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        ..SessionConfig::default()
+    }
+}
+
+#[test]
+fn visual_fallback_timeout_pauses_tracking_after_last_marker() {
+    let width = 320usize;
+    let height = 240usize;
+    let camera = PinholeIntrinsics::new(360.0, 360.0, 160.0, 120.0, 320, 240);
+    let mut session = ArSession::new(SessionConfig {
+        enable_quad_detection: true,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        enable_vio: false,
+        visual_fallback_timeout_ns: 10,
+        marker_switch_area_gain: 1.0,
+        ..SessionConfig::default()
+    });
+    session.resume();
+    let marker = two_quad_frame(width, height, [100, 120], [220, 120], 40);
+    let mut single = vec![220_u8; width * height];
+    for y in 90..150 {
+        for x in 70..130 {
+            single[y * width + x] = marker[y * width + x];
+        }
+    }
+    let locked = session.update(&single, width, height, 10_000, &camera);
+    assert_eq!(locked.camera().tracking_state(), TrackingState::Tracking);
+    let blank = vec![180_u8; width * height];
+    let expired = session.update(&blank, width, height, 10_100, &camera);
+    assert_eq!(
+        expired.camera().tracking_failure_reason(),
+        TrackingFailureReason::MarkerTimeout
+    );
+    assert_eq!(expired.camera().tracking_state(), TrackingState::Paused);
+    assert_eq!(expired.marker_age_ns(), Some(100));
+}
+
+#[test]
+fn marker_timeout_applies_to_low_light_frames_after_lock() {
+    let width = 320usize;
+    let height = 240usize;
+    let camera = PinholeIntrinsics::new(360.0, 360.0, 160.0, 120.0, 320, 240);
+    let mut session = ArSession::new(SessionConfig {
+        enable_quad_detection: true,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        enable_vio: false,
+        visual_fallback_timeout_ns: 10,
+        marker_switch_area_gain: 1.0,
+        ..SessionConfig::default()
+    });
+    session.resume();
+    let mut single = vec![220_u8; width * height];
+    for y in 90..150 {
+        for x in 130..190 {
+            single[y * width + x] = 20;
+        }
+    }
+    assert_eq!(
+        session
+            .update(&single, width, height, 10_000, &camera)
+            .camera()
+            .tracking_state(),
+        TrackingState::Tracking
+    );
+    let covered = vec![0_u8; width * height];
+    let frame = session.update(&covered, width, height, 10_100, &camera);
+    assert_eq!(
+        frame.camera().tracking_failure_reason(),
+        TrackingFailureReason::MarkerTimeout
+    );
+}
+
+#[test]
+fn sole_distant_quad_does_not_steal_active_target_before_timeout() {
+    let width = 320usize;
+    let height = 240usize;
+    let camera = PinholeIntrinsics::new(360.0, 360.0, 160.0, 120.0, 320, 240);
+    let mut session = ArSession::new(SessionConfig {
+        enable_quad_detection: true,
+        enable_edge_icp: false,
+        enable_plane_detection: false,
+        visual_fallback_timeout_ns: 10_000,
+        marker_match_max_px: 30.0,
+        marker_switch_area_gain: 1.0,
+        enable_vio: false,
+        ..SessionConfig::default()
+    });
+    session.resume();
+    let initial = two_quad_frame(width, height, [70, 120], [250, 120], 60);
+    let mut one = vec![220_u8; width * height];
+    for y in 90..150 {
+        for x in 40..100 {
+            one[y * width + x] = initial[y * width + x];
+        }
+    }
+    session.update(&one, width, height, 1_000, &camera);
+
+    let mut distant = vec![220_u8; width * height];
+    for y in 90..150 {
+        for x in 230..290 {
+            distant[y * width + x] = 20;
+        }
+    }
+    let frame = session.update(&distant, width, height, 2_000, &camera);
+    assert!(frame.selected_quad().is_none());
+    assert!(!frame.marker_ambiguous());
+    assert_eq!(
+        frame.camera().tracking_failure_reason(),
+        TrackingFailureReason::InsufficientFeatures
+    );
+}
+
+#[test]
+fn identified_marker_uses_its_own_physical_size_and_id() {
+    use cad_pose::{IdentifiedMarkerObservation, MarkerDefinition};
+    let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
+    let expected = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 0.8));
+    let definition = MarkerDefinition {
+        id: 42,
+        size_xy: [0.12, 0.06],
+    };
+    let points = [
+        [-0.06, -0.03, 0.0],
+        [0.06, -0.03, 0.0],
+        [0.06, 0.03, 0.0],
+        [-0.06, 0.03, 0.0],
+    ];
+    let observation = IdentifiedMarkerObservation {
+        id: 42,
+        corners: points.map(|point| camera.project(expected.transform_point(point)).unwrap()),
+    };
+    let mut session = ArSession::default();
+    session.resume();
+    let solved = session
+        .lock_from_identified_marker(observation, definition, &camera)
+        .unwrap();
+    assert!(solved.pose.translation_error(&expected) < 1e-3);
+    assert!(
+        session
+            .lock_from_identified_marker(
+                IdentifiedMarkerObservation {
+                    id: 99,
+                    ..observation
+                },
+                definition,
+                &camera,
+            )
+            .is_err()
+    );
+}

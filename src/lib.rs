@@ -37,7 +37,13 @@ pub use object_detection::{
     solve_markerless_pose_detailed,
 };
 pub use pnp::{PnpSolution, RansacConfig, solve_planar_quad, solve_pnp, solve_pnp_ransac};
-pub use quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads, detect_quads};
+pub use quad::{
+    DetectedQuad, IdentifiedMarkerObservation, IdentifiedMarkerSolution, IdentifiedShapeDefinition,
+    IdentifiedShapeObservation, IdentifiedShapeSolution, MarkerDefinition, MarkerModelDefinition,
+    QuadDetectorConfig, detect_and_solve_quads, detect_quads, solve_identified_marker,
+    solve_identified_marker_model, solve_identified_markers, solve_identified_shape,
+    solve_identified_shapes,
+};
 pub use session::{
     Anchor, AnchorId, ArCamera, ArFrame, ArSession, DetectedPlane, HitResult, LightEstimate,
     LightEstimateState, PlaneType, PointCloud, SessionConfig, TrackableKind, TrackingFailureReason,
