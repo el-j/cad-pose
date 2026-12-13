@@ -6,6 +6,8 @@
 
 use crate::camera::{PinholeIntrinsics, Pose6D};
 use crate::pnp::solve_planar_quad;
+use crate::{PnpSolution, PoseError, solve_pnp};
+use std::collections::HashMap;
 
 /// Configuration for [`detect_quads`] and [`detect_and_solve_quads`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,6 +48,91 @@ pub struct DetectedQuad {
     pub rmse_px: f32,
     /// Projected screen area in pixels².
     pub area_px: f32,
+}
+
+/// A physical marker definition supplied by an external fiducial decoder or application.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerDefinition {
+    /// Stable marker ID supplied by the external decoder.
+    pub id: u64,
+    /// Physical marker width and height in model units, usually meters.
+    pub size_xy: [f32; 2],
+}
+
+/// Four semantic 3D corners for a non-rectangular or application-defined marker.
+///
+/// Corner order must match [`IdentifiedMarkerObservation::corners`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerModelDefinition {
+    /// Stable marker ID supplied by the external decoder.
+    pub id: u64,
+    /// Four 3D marker corners in marker/model coordinates.
+    pub corners_3d: [[f32; 3]; 4],
+}
+
+/// Corner observation for a marker already identified by an external decoder.
+///
+/// Decoding AprilTag, ArUco, barcode, or custom payloads remains outside `cad-pose`; this type
+/// carries the resulting stable identity and ordered image corners into the pose solver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdentifiedMarkerObservation {
+    /// Stable marker ID matching a [`MarkerDefinition`].
+    pub id: u64,
+    /// Corners ordered `[TL, TR, BR, BL]` in image pixels.
+    pub corners: [[f32; 2]; 4],
+}
+
+/// Independent 6DoF solution for one member of a multi-marker observation batch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdentifiedMarkerSolution {
+    /// Stable ID shared by the detector observation and physical definition.
+    pub id: u64,
+    /// PnP solution, including reprojection RMSE and inliers.
+    pub pnp: PnpSolution,
+    /// Observed ordered image corners.
+    pub corners: [[f32; 2]; 4],
+    /// Projected image area.
+    pub area_px: f32,
+}
+
+/// Variable-length 2D detector keypoints for an identified marker or complex object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdentifiedShapeObservation<'a> {
+    /// Stable ID supplied by the external object or marker detector.
+    pub id: u64,
+    /// Detector image points, matched by index to model points.
+    pub points_2d: &'a [[f32; 2]],
+}
+
+/// Variable-length 3D CAD/keypoint layout for an identified marker or complex object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdentifiedShapeDefinition<'a> {
+    /// Stable object/marker ID shared with the detector.
+    pub id: u64,
+    /// Model-frame points, matched by index to detector image points.
+    pub points_3d: &'a [[f32; 3]],
+}
+
+/// Pose result for a variable-length identified shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdentifiedShapeSolution {
+    /// Stable object/marker ID.
+    pub id: u64,
+    /// PnP solution from all matched correspondences.
+    pub pnp: PnpSolution,
+    /// Number of offered 2D–3D correspondences.
+    pub correspondences: usize,
+}
+
+impl DetectedQuad {
+    /// Center of the detected screen quad.
+    #[must_use]
+    pub fn center_px(&self) -> [f32; 2] {
+        [
+            self.corners.iter().map(|point| point[0]).sum::<f32>() * 0.25,
+            self.corners.iter().map(|point| point[1]).sum::<f32>() * 0.25,
+        ]
+    }
 }
 
 /// Detects dark convex quadrilaterals in a grayscale frame and returns their ordered 2D corners
@@ -196,6 +283,160 @@ pub fn detect_and_solve_quads(
     }
     results.sort_by(|a, b| b.area_px.total_cmp(&a.area_px));
     results
+}
+
+/// Solves an externally identified marker observation using its physical definition.
+pub fn solve_identified_marker(
+    observation: IdentifiedMarkerObservation,
+    definition: MarkerDefinition,
+    intrinsics: &PinholeIntrinsics,
+) -> Result<DetectedQuad, crate::PoseError> {
+    if observation.id != definition.id {
+        return Err(crate::PoseError::MarkerIdMismatch {
+            expected: definition.id,
+            got: observation.id,
+        });
+    }
+    let solved = solve_planar_quad(definition.size_xy, &observation.corners, intrinsics)?;
+    Ok(DetectedQuad {
+        corners: observation.corners,
+        pose: solved.pose,
+        rmse_px: solved.rmse_px,
+        area_px: quad_area(&observation.corners),
+    })
+}
+
+/// Solves an identified marker whose physical corner layout is not necessarily rectangular.
+pub fn solve_identified_marker_model(
+    observation: IdentifiedMarkerObservation,
+    definition: MarkerModelDefinition,
+    intrinsics: &PinholeIntrinsics,
+) -> Result<IdentifiedMarkerSolution, PoseError> {
+    if observation.id != definition.id {
+        return Err(PoseError::MarkerIdMismatch {
+            expected: definition.id,
+            got: observation.id,
+        });
+    }
+    let pnp = solve_pnp(&definition.corners_3d, &observation.corners, intrinsics)?;
+    Ok(IdentifiedMarkerSolution {
+        id: observation.id,
+        pnp,
+        corners: observation.corners,
+        area_px: quad_area(&observation.corners),
+    })
+}
+
+/// Solves every uniquely identified marker in a batch.
+///
+/// Definitions may have different shapes, sizes, and units. Their poses are independent
+/// object-to-camera poses; consumers decide whether those object frames share a world transform.
+pub fn solve_identified_markers(
+    observations: &[IdentifiedMarkerObservation],
+    definitions: &[MarkerModelDefinition],
+    intrinsics: &PinholeIntrinsics,
+) -> Result<Vec<IdentifiedMarkerSolution>, PoseError> {
+    let mut definitions_by_id = HashMap::new();
+    for definition in definitions {
+        if definitions_by_id
+            .insert(definition.id, *definition)
+            .is_some()
+        {
+            return Err(PoseError::DuplicateMarkerId { id: definition.id });
+        }
+    }
+    let mut seen_observations = HashMap::new();
+    let mut ordered = Vec::with_capacity(observations.len());
+    for observation in observations {
+        if seen_observations.insert(observation.id, ()).is_some() {
+            return Err(PoseError::DuplicateMarkerId { id: observation.id });
+        }
+        let definition = definitions_by_id
+            .get(&observation.id)
+            .ok_or(PoseError::UnknownMarkerDefinition { id: observation.id })?;
+        ordered.push(solve_identified_marker_model(
+            *observation,
+            *definition,
+            intrinsics,
+        )?);
+    }
+    ordered.sort_unstable_by_key(|solution| solution.id);
+    Ok(ordered)
+}
+
+/// Solves one externally identified shape with any number of 2D–3D correspondences.
+///
+/// Four points use exact PnP; larger sets use RANSAC and final inlier polishing. This supports
+/// complex CAD keypoint layouts after an external detector has found and indexed the observations.
+pub fn solve_identified_shape(
+    observation: IdentifiedShapeObservation<'_>,
+    definition: IdentifiedShapeDefinition<'_>,
+    intrinsics: &PinholeIntrinsics,
+    ransac: crate::RansacConfig,
+) -> Result<IdentifiedShapeSolution, PoseError> {
+    if observation.id != definition.id {
+        return Err(PoseError::MarkerIdMismatch {
+            expected: definition.id,
+            got: observation.id,
+        });
+    }
+    if observation.points_2d.len() != definition.points_3d.len() {
+        return Err(PoseError::LengthMismatch {
+            len_3d: definition.points_3d.len(),
+            len_2d: observation.points_2d.len(),
+        });
+    }
+    let pnp = if definition.points_3d.len() == 4 {
+        solve_pnp(definition.points_3d, observation.points_2d, intrinsics)?
+    } else {
+        crate::solve_pnp_ransac(
+            definition.points_3d,
+            observation.points_2d,
+            intrinsics,
+            ransac,
+        )?
+    };
+    Ok(IdentifiedShapeSolution {
+        id: observation.id,
+        pnp,
+        correspondences: definition.points_3d.len(),
+    })
+}
+
+/// Solves multiple externally identified variable-length shapes in one deterministic batch.
+pub fn solve_identified_shapes(
+    observations: &[IdentifiedShapeObservation<'_>],
+    definitions: &[IdentifiedShapeDefinition<'_>],
+    intrinsics: &PinholeIntrinsics,
+    ransac: crate::RansacConfig,
+) -> Result<Vec<IdentifiedShapeSolution>, PoseError> {
+    let mut definitions_by_id = HashMap::new();
+    for definition in definitions {
+        if definitions_by_id
+            .insert(definition.id, *definition)
+            .is_some()
+        {
+            return Err(PoseError::DuplicateMarkerId { id: definition.id });
+        }
+    }
+    let mut seen_observations = HashMap::new();
+    let mut solved = Vec::with_capacity(observations.len());
+    for observation in observations {
+        if seen_observations.insert(observation.id, ()).is_some() {
+            return Err(PoseError::DuplicateMarkerId { id: observation.id });
+        }
+        let definition = definitions_by_id
+            .get(&observation.id)
+            .ok_or(PoseError::UnknownMarkerDefinition { id: observation.id })?;
+        solved.push(solve_identified_shape(
+            *observation,
+            *definition,
+            intrinsics,
+            ransac,
+        )?);
+    }
+    solved.sort_unstable_by_key(|solution| solution.id);
+    Ok(solved)
 }
 
 fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Option<[[f32; 2]; 4]> {

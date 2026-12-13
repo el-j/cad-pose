@@ -24,6 +24,12 @@ fn all_pose_errors_have_stable_debug_clone_and_display_forms() {
         },
         PoseError::InsufficientInliers { needed: 5, got: 4 },
         PoseError::DuplicateModelKeypoint { id: 7 },
+        PoseError::MarkerIdMismatch {
+            expected: 42,
+            got: 7,
+        },
+        PoseError::UnknownMarkerDefinition { id: 8 },
+        PoseError::DuplicateMarkerId { id: 9 },
         PoseError::NonFiniteInput,
         PoseError::InvalidIntrinsics,
     ];

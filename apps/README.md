@@ -37,13 +37,26 @@ there is no persistent room map, relocalization, depth sensing, occlusion, or ar
 placement. Drift or loss of alignment in this mode is expected. Print calibration, lighting,
 motion, and the demo's estimated camera field of view all affect accuracy.
 
+The Android demo uses Camera2 intrinsic calibration and radial distortion when the device exposes
+them, otherwise it reports an estimated camera model. It also feeds device gyroscope/accelerometer
+samples into the pure-Rust VIO layer. The status line reports calibration source, marker candidate
+count, ambiguity, marker age, and explicit timeout/feature-loss reasons.
+
+Unidentified multiple-marker cold starts are intentionally ambiguous. To target a specific encoded
+marker, decode its ID in the platform/application and use `MarkerDefinition` plus
+`IdentifiedMarkerObservation`; do not assume `cad-pose` can distinguish identical unencoded squares.
+For arbitrary quadrilaterals and simultaneous targets, use `MarkerModelDefinition` and
+`solve_identified_markers`; the crate solves one pose per unique marker ID.
+
 `cad-pose` supplies camera/CAD pose estimation and tracking primitives. A complete repair-garage
 AR application must add its CAD loading, markerless detector or platform AR integration, lifecycle,
 rendering, relocalization, and user interaction layers.
 
 ## Accuracy note
 
-The demos estimate camera intrinsics from a command-line/constant field-of-view. Replace that estimate with calibrated `fx`, `fy`, `cx`, and `cy` values for production accuracy.
+The Linux demo estimates intrinsics from a command-line field of view. Android uses Camera2
+intrinsics when available and reports the FOV fallback otherwise; production applications should
+still verify calibration and device-specific distortion.
 
 ## Linux
 

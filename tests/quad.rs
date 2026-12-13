@@ -71,6 +71,124 @@ fn square_detection_and_pose_solution_are_end_to_end() {
 }
 
 #[test]
+fn identified_marker_batches_support_multiple_different_shapes() {
+    use cad_pose::{IdentifiedMarkerObservation, MarkerModelDefinition, solve_identified_markers};
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let definitions = [
+        MarkerModelDefinition {
+            id: 10,
+            corners_3d: [
+                [-0.08, -0.04, 0.0],
+                [0.10, -0.05, 0.0],
+                [0.07, 0.06, 0.0],
+                [-0.09, 0.04, 0.0],
+            ],
+        },
+        MarkerModelDefinition {
+            id: 20,
+            corners_3d: [
+                [-0.03, -0.03, 0.0],
+                [0.05, -0.02, 0.0],
+                [0.04, 0.04, 0.0],
+                [-0.02, 0.05, 0.0],
+            ],
+        },
+    ];
+    let poses = [
+        Pose6D::from_parts(
+            nalgebra::UnitQuaternion::identity(),
+            nalgebra::Vector3::new(-0.15, 0.0, 0.9),
+        ),
+        Pose6D::from_parts(
+            nalgebra::UnitQuaternion::from_euler_angles(0.1, -0.15, 0.2),
+            nalgebra::Vector3::new(0.15, 0.0, 1.0),
+        ),
+    ];
+    let observations = std::array::from_fn::<_, 2, _>(|index| IdentifiedMarkerObservation {
+        id: definitions[index].id,
+        corners: definitions[index]
+            .corners_3d
+            .map(|point| camera.project(poses[index].transform_point(point)).unwrap()),
+    });
+    let solved = solve_identified_markers(&observations, &definitions, &camera).unwrap();
+    assert_eq!(solved.len(), 2);
+    for (index, solution) in solved.iter().enumerate() {
+        assert_eq!(solution.id, definitions[index].id);
+        let translation_error = solution.pnp.pose.translation_error(&poses[index]);
+        assert!(
+            translation_error < 2.0e-3,
+            "marker {} translation error {translation_error}",
+            solution.id
+        );
+        assert!(solution.pnp.rmse_px < 0.5);
+    }
+
+    assert!(matches!(
+        solve_identified_markers(&[observations[0], observations[0]], &definitions, &camera,),
+        Err(cad_pose::PoseError::DuplicateMarkerId { id: 10 })
+    ));
+    assert!(matches!(
+        solve_identified_markers(
+            &[IdentifiedMarkerObservation {
+                id: 99,
+                ..observations[0]
+            }],
+            &definitions,
+            &camera,
+        ),
+        Err(cad_pose::PoseError::UnknownMarkerDefinition { id: 99 })
+    ));
+}
+
+#[test]
+fn variable_length_shapes_solve_many_keypoints_and_reject_outliers() {
+    use cad_pose::{
+        IdentifiedShapeDefinition, IdentifiedShapeObservation, RansacConfig,
+        solve_identified_shapes,
+    };
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let pose = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.2, -0.1, 0.15),
+        Vector3::new(0.02, -0.01, 0.9),
+    );
+    let model = [
+        [-0.12, -0.08, -0.02],
+        [0.12, -0.08, 0.01],
+        [0.10, 0.09, -0.01],
+        [-0.11, 0.08, 0.02],
+        [0.00, 0.00, 0.13],
+        [0.06, -0.03, 0.08],
+        [-0.05, 0.04, 0.09],
+        [0.02, 0.07, -0.03],
+    ];
+    let mut pixels: Vec<[f32; 2]> = model
+        .iter()
+        .map(|point| camera.project(pose.transform_point(*point)).unwrap())
+        .collect();
+    pixels[6] = [20.0, 450.0];
+    let definition = IdentifiedShapeDefinition {
+        id: 7,
+        points_3d: &model,
+    };
+    let observation = IdentifiedShapeObservation {
+        id: 7,
+        points_2d: &pixels,
+    };
+    let solutions = solve_identified_shapes(
+        &[observation],
+        &[definition],
+        &camera,
+        RansacConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(solutions.len(), 1);
+    assert_eq!(solutions[0].correspondences, 8);
+    assert!(solutions[0].pnp.inliers >= 7);
+    assert!(solutions[0].pnp.pose.translation_error(&pose) < 2.0e-3);
+    assert!(solutions[0].pnp.pose.rotation_error_rad(&pose).to_degrees() < 0.3);
+}
+
+#[test]
 fn impossible_pose_filter_does_not_create_detected_quad() {
     let width = 320;
     let height = 240;

@@ -39,6 +39,18 @@ placed freely in the room:
 The in-app guide can be hidden or shown by tapping the screen. Home/backgrounding the app resets
 tracking; reopening or returning to the app searches for the marker again.
 
+Use the top controls to run each supplied scenario:
+
+- `Test: ...` selects single, moving, multiple, continuity, or marker-loss guidance.
+- `Guide` restores the scenario instructions.
+- `Reset` discards the tracker state and starts a new initial lock.
+- Tap the camera preview to request autofocus and auto-exposure metering at that point.
+
+The multi-marker demo renders every detected candidate: the continuity-selected cube is green and
+other candidates are amber. Multiple equal unidentified quads intentionally report ambiguity.
+Identified product markers should supply stable IDs and per-marker 3D layouts rather than rely on
+the anonymous quad demo.
+
 ## What this demo is not
 
 - It is not ARCore, ARKit, Visual SLAM, or room mapping.
@@ -58,11 +70,15 @@ refinement, filtering, VIO primitives, and projection into camera space.
 - `TRACKING MARKER`: the square is visible and supplies a direct metric pose reference.
 - `TRACKING VISUAL FALLBACK`: the session is continuing from visual motion without a currently
   visible marker; position/orientation may drift.
+- `AMBIGUOUS MARKERS`: multiple similar unencoded quads are visible and the app will not guess.
+- `MARKER TIMEOUT`: visual fallback exceeded the configured validated-marker age.
 - `fit`: marker reprojection RMSE in pixels. Lower is better, but lighting and camera calibration
   still affect accuracy.
 - `area`: projected marker area in pixels squared; a tiny value means the marker is too far or
   unreliable.
 - `points` / `planes` / `light`: tracking diagnostics, not a complete room reconstruction.
+- `camera`: `calibrated` means Camera2 intrinsic/distortion metadata was used; `estimated` is the
+  FOV fallback.
 
 ## Build
 

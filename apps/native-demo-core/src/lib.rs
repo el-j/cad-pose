@@ -1,6 +1,8 @@
-use cad_pose::{ArSession, PinholeIntrinsics, SessionConfig, TrackingState};
+use cad_pose::{
+    ArSession, ImuSample, PinholeIntrinsics, SessionConfig, TrackingFailureReason, TrackingState,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DemoFrame {
     pub state: TrackingState,
     pub frame_width: u32,
@@ -12,6 +14,11 @@ pub struct DemoFrame {
     pub light: f32,
     pub point_count: usize,
     pub plane_count: usize,
+    pub quad_candidate_count: usize,
+    pub marker_ambiguous: bool,
+    pub marker_age_ns: Option<u64>,
+    pub failure_reason: TrackingFailureReason,
+    pub candidate_cubes_px: Vec<[[f32; 2]; 8]>,
 }
 
 pub struct DemoTracker {
@@ -51,6 +58,19 @@ impl DemoTracker {
         self.session.resume();
     }
 
+    pub fn push_imu(
+        &mut self,
+        timestamp_ns: u64,
+        gyro_rad_s: [f32; 3],
+        accel_m_s2: [f32; 3],
+    ) {
+        self.session.push_imu(ImuSample {
+            timestamp_ns,
+            gyro_rad_s,
+            accel_m_s2,
+        });
+    }
+
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn process_frame(
@@ -64,7 +84,27 @@ impl DemoTracker {
         cx: f32,
         cy: f32,
     ) -> DemoFrame {
-        let intrinsics = PinholeIntrinsics::new(fx, fy, cx, cy, width, height);
+        self.process_frame_distorted(gray, width, height, timestamp_ns, fx, fy, cx, cy, 0.0, 0.0)
+    }
+
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_frame_distorted(
+        &mut self,
+        gray: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+        fx: f32,
+        fy: f32,
+        cx: f32,
+        cy: f32,
+        k1: f32,
+        k2: f32,
+    ) -> DemoFrame {
+        let mut intrinsics = PinholeIntrinsics::new(fx, fy, cx, cy, width, height);
+        intrinsics.k1 = k1;
+        intrinsics.k2 = k2;
         let frame = self.session.update(
             gray,
             width as usize,
@@ -74,7 +114,7 @@ impl DemoTracker {
         );
         let camera = frame.camera();
         let state = camera.tracking_state();
-        let detected_marker = frame.detected_quads().first().copied();
+        let detected_marker = frame.selected_quad();
         let rendered_pose = detected_marker
             .map(|marker| marker.pose)
             .unwrap_or_else(|| camera.object_to_camera());
@@ -83,8 +123,26 @@ impl DemoTracker {
         } else {
             None
         };
+        let mut candidate_quads = Vec::new();
+        if let Some(selected) = detected_marker {
+            candidate_quads.push(selected);
+        }
+        candidate_quads.extend(
+            frame
+                .detected_quads()
+                .iter()
+                .copied()
+                .filter(|candidate| Some(*candidate) != detected_marker),
+        );
+        let candidate_cubes_px = candidate_quads
+            .iter()
+            .take(8)
+            .filter_map(|quad| {
+                project_cube(quad.pose, &intrinsics, self.marker_size_m)
+            })
+            .collect();
 
-        let demo_frame = DemoFrame {
+        DemoFrame {
             state,
             frame_width: width,
             frame_height: height,
@@ -95,11 +153,12 @@ impl DemoTracker {
             light: frame.light_estimate().pixel_intensity,
             point_count: frame.point_cloud().points.len(),
             plane_count: frame.detected_planes().len(),
-        };
-        if let Some(marker) = detected_marker {
-            self.session.lock_pose(marker.pose);
+            quad_candidate_count: frame.quad_candidate_count(),
+            marker_ambiguous: frame.marker_ambiguous(),
+            marker_age_ns: frame.marker_age_ns(),
+            failure_reason: camera.tracking_failure_reason(),
+            candidate_cubes_px,
         }
-        demo_frame
     }
 }
 
@@ -129,7 +188,7 @@ fn project_cube(
 #[cfg(test)]
 mod tests {
     use super::DemoTracker;
-    use cad_pose::TrackingState;
+    use cad_pose::{TrackingFailureReason, TrackingState};
 
     #[test]
     fn detects_printed_marker_and_projects_cube() {
@@ -165,5 +224,67 @@ mod tests {
         assert!(frame.cube_px.is_some());
         assert!(frame.pose_rmse_px.is_some());
         assert!(frame.marker_area_px.is_some());
+        assert_eq!(frame.candidate_cubes_px.len(), 1);
+    }
+
+    #[test]
+    fn marker_state_survives_update_then_times_out_and_reacquires() {
+        let width = 320_u32;
+        let height = 240_u32;
+        let camera = (360.0_f32, 360.0_f32, 160.0_f32, 120.0_f32);
+        let mut tracker = DemoTracker::new(0.08);
+
+        let mut marker = vec![210_u8; width as usize * height as usize];
+        for y in 90..150 {
+            for x in 130..190 {
+                marker[y * width as usize + x] = 20;
+            }
+        }
+        let first = tracker.process_frame(
+            &marker,
+            width,
+            height,
+            1,
+            camera.0,
+            camera.1,
+            camera.2,
+            camera.3,
+        );
+        assert!(first.marker_detected);
+
+        let blank = vec![180_u8; width as usize * height as usize];
+        let timed_out = tracker.process_frame(
+            &blank,
+            width,
+            height,
+            2_500_000_001,
+            camera.0,
+            camera.1,
+            camera.2,
+            camera.3,
+        );
+        assert_eq!(
+            timed_out.failure_reason,
+            TrackingFailureReason::MarkerTimeout
+        );
+
+        let mut returned = vec![210_u8; width as usize * height as usize];
+        for y in 90..150 {
+            for x in 25..85 {
+                returned[y * width as usize + x] = 20;
+            }
+        }
+        let reacquired = tracker.process_frame(
+            &returned,
+            width,
+            height,
+            2_500_000_002,
+            camera.0,
+            camera.1,
+            camera.2,
+            camera.3,
+        );
+        assert!(reacquired.marker_detected);
+        assert_eq!(reacquired.failure_reason, TrackingFailureReason::None);
     }
 }

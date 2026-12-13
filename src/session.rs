@@ -15,7 +15,10 @@ use crate::object_detection::{
     solve_markerless_pose_detailed,
 };
 use crate::pnp::{PnpSolution, solve_pnp};
-use crate::quad::{DetectedQuad, QuadDetectorConfig, detect_and_solve_quads};
+use crate::quad::{
+    DetectedQuad, IdentifiedMarkerObservation, MarkerDefinition, QuadDetectorConfig,
+    detect_and_solve_quads, solve_identified_marker,
+};
 use crate::session_geometry::{detect_planes_ransac, estimate_lighting, point_in_convex_polygon};
 use crate::vio::{ImuSample, VioConfig, VioUpdate, VisualInertialTracker};
 use nalgebra::Vector3;
@@ -46,6 +49,10 @@ pub enum TrackingFailureReason {
     InsufficientLight,
     /// Too few visual features or CAD edges matched in the current view.
     InsufficientFeatures,
+    /// Several credible marker candidates were visible without a stable selected target.
+    AmbiguousMarkers,
+    /// Visual fallback exceeded the configured validated-marker age.
+    MarkerTimeout,
 }
 
 /// Configuration for [`ArSession`].
@@ -70,6 +77,15 @@ pub struct SessionConfig {
     pub vio: VioConfig,
     /// Fiducial quad detector parameters.
     pub quad: QuadDetectorConfig,
+    /// Maximum visual-fallback duration after the last validated marker, in nanoseconds.
+    /// `0` disables the timeout. Default: `2_000_000_000` (2 seconds).
+    pub visual_fallback_timeout_ns: u64,
+    /// Maximum screen-space center movement used to match a candidate to the previous marker.
+    /// Default: `120.0`.
+    pub marker_match_max_px: f32,
+    /// A cold-start requires the largest candidate to exceed the next candidate by this ratio.
+    /// Values at or below one disable ambiguity rejection. Default: `1.35`.
+    pub marker_switch_area_gain: f32,
 }
 
 impl Default for SessionConfig {
@@ -84,6 +100,9 @@ impl Default for SessionConfig {
             icp: IcpConfig::default(),
             vio: VioConfig::default(),
             quad: QuadDetectorConfig::default(),
+            visual_fallback_timeout_ns: 2_000_000_000,
+            marker_match_max_px: 120.0,
+            marker_switch_area_gain: 1.35,
         }
     }
 }
@@ -300,6 +319,10 @@ pub struct ArFrame {
     icp_result: Option<RefinedPose>,
     vio_update: Option<VioUpdate>,
     cad_center: Option<[f32; 3]>,
+    selected_quad: Option<DetectedQuad>,
+    quad_candidate_count: usize,
+    marker_ambiguous: bool,
+    marker_age_ns: Option<u64>,
 }
 
 impl ArFrame {
@@ -343,6 +366,30 @@ impl ArFrame {
     #[must_use]
     pub fn detected_quads(&self) -> &[DetectedQuad] {
         &self.detected_quads
+    }
+
+    /// Quad currently selected for continuity-aware marker tracking.
+    #[must_use]
+    pub const fn selected_quad(&self) -> Option<DetectedQuad> {
+        self.selected_quad
+    }
+
+    /// Number of credible marker candidates in this frame.
+    #[must_use]
+    pub const fn quad_candidate_count(&self) -> usize {
+        self.quad_candidate_count
+    }
+
+    /// `true` when multiple candidates are credible but no stable target can be selected.
+    #[must_use]
+    pub const fn marker_ambiguous(&self) -> bool {
+        self.marker_ambiguous
+    }
+
+    /// Nanoseconds since the last directly validated marker observation.
+    #[must_use]
+    pub const fn marker_age_ns(&self) -> Option<u64> {
+        self.marker_age_ns
     }
 
     /// Edge-ICP telemetry if CAD alignment ran on this frame.
@@ -478,6 +525,8 @@ pub struct ArSession {
     smoother: PoseSmoother,
     anchors: Vec<Anchor>,
     next_anchor_id: u64,
+    selected_marker_center_px: Option<[f32; 2]>,
+    last_marker_validation_ns: Option<u64>,
 }
 
 impl Default for ArSession {
@@ -504,6 +553,8 @@ impl ArSession {
             smoother: PoseSmoother::default(),
             anchors: Vec::new(),
             next_anchor_id: 1,
+            selected_marker_center_px: None,
+            last_marker_validation_ns: None,
         }
     }
 
@@ -564,6 +615,8 @@ impl ArSession {
         if !finite {
             return;
         }
+        self.selected_marker_center_px = None;
+        self.last_marker_validation_ns = None;
         self.pose = initial_pose;
         self.locked = true;
         self.failure_reason = TrackingFailureReason::None;
@@ -624,6 +677,21 @@ impl ArSession {
         Ok(solution)
     }
 
+    /// Solves and locks an externally decoded, identified marker.
+    ///
+    /// The marker ID and per-marker physical dimensions are supplied by the consumer, so this API
+    /// does not implement or depend on a specific AprilTag, ArUco, barcode, or ML codec.
+    pub fn lock_from_identified_marker(
+        &mut self,
+        observation: IdentifiedMarkerObservation,
+        definition: MarkerDefinition,
+        intrinsics: &PinholeIntrinsics,
+    ) -> Result<DetectedQuad, PoseError> {
+        let quad = solve_identified_marker(observation, definition, intrinsics)?;
+        self.lock_from_solution(quad.pose, intrinsics)?;
+        Ok(quad)
+    }
+
     /// Creates a new world-locked [`Anchor`] at `pose`, mirroring `Session.createAnchor(pose)`.
     ///
     /// Returns [`PoseError::NonFiniteInput`] instead of storing a permanently invalid anchor.
@@ -657,11 +725,12 @@ impl ArSession {
     /// Returns an instantaneous IMU-predicted [`ArCamera`] for 60–120 FPS rendering between video frames.
     #[must_use]
     pub fn predict_camera(&self) -> ArCamera {
-        let state = if self.running && self.locked {
-            TrackingState::Tracking
-        } else {
-            TrackingState::Paused
-        };
+        let state =
+            if self.running && self.locked && self.failure_reason == TrackingFailureReason::None {
+                TrackingState::Tracking
+            } else {
+                TrackingState::Paused
+            };
         let pose = if self.running && self.locked && self.config.enable_vio {
             self.vio.predict_current_pose()
         } else {
@@ -697,6 +766,8 @@ impl ArSession {
                 Vec::new(),
                 None,
                 None,
+                None,
+                false,
             );
         }
         self.last_intrinsics = *intrinsics;
@@ -708,6 +779,8 @@ impl ArSession {
                 Vec::new(),
                 None,
                 None,
+                None,
+                false,
             );
         }
 
@@ -717,7 +790,23 @@ impl ArSession {
             || light_estimate.pixel_intensity < 0.04
         {
             self.failure_reason = TrackingFailureReason::InsufficientLight;
-            return self.make_frame(timestamp_ns, light_estimate, Vec::new(), None, None);
+            let marker_timed_out = self.last_marker_validation_ns.is_some_and(|last| {
+                self.config.visual_fallback_timeout_ns > 0
+                    && timestamp_ns.saturating_sub(last) > self.config.visual_fallback_timeout_ns
+            });
+            if marker_timed_out {
+                self.failure_reason = TrackingFailureReason::MarkerTimeout;
+                self.selected_marker_center_px = None;
+            }
+            return self.make_frame(
+                timestamp_ns,
+                light_estimate,
+                Vec::new(),
+                None,
+                None,
+                None,
+                false,
+            );
         }
 
         // 2. Optional fiducial quad auto-detection for instant cold-start lock.
@@ -733,15 +822,30 @@ impl ArSession {
         } else {
             Vec::new()
         };
-        if !self.locked
-            && let Some(first) = detected_quads.first()
-        {
-            self.lock_pose(first.pose);
+        let (selected_quad, marker_ambiguous) =
+            self.select_quad(&detected_quads, self.config.marker_match_max_px.max(0.0));
+        if let Some(selected) = selected_quad {
+            self.lock_pose(selected.pose);
+            self.selected_marker_center_px = Some(selected.center_px());
+            self.last_marker_validation_ns = Some(timestamp_ns);
+        }
+        if marker_ambiguous {
+            self.failure_reason = TrackingFailureReason::AmbiguousMarkers;
         }
 
         if !self.locked {
-            self.failure_reason = TrackingFailureReason::BadState;
-            return self.make_frame(timestamp_ns, light_estimate, detected_quads, None, None);
+            if !marker_ambiguous {
+                self.failure_reason = TrackingFailureReason::BadState;
+            }
+            return self.make_frame(
+                timestamp_ns,
+                light_estimate,
+                detected_quads,
+                None,
+                None,
+                selected_quad,
+                marker_ambiguous,
+            );
         }
 
         // 3. 6DoF KLT + IMU VIO frame update.
@@ -791,16 +895,34 @@ impl ArSession {
                 }
             }
         } else {
-            let vio_has_consensus = !self.config.enable_vio
-                || vio_update
-                    .map(|update| update.tracked_features >= self.config.vio.min_tracked_features)
-                    .unwrap_or(false)
-                || !detected_quads.is_empty();
+            let visual_consensus = vio_update
+                .map(|update| update.tracked_features >= self.config.vio.min_tracked_features)
+                .unwrap_or(false);
+            let has_validated_marker_state = self.last_marker_validation_ns.is_some();
+            let vio_has_consensus = if has_validated_marker_state {
+                visual_consensus || selected_quad.is_some()
+            } else {
+                !self.config.enable_vio || visual_consensus
+            };
             self.failure_reason = if vio_has_consensus {
                 TrackingFailureReason::None
             } else {
                 TrackingFailureReason::InsufficientFeatures
             };
+        }
+
+        let marker_age_ns = self
+            .last_marker_validation_ns
+            .map(|last| timestamp_ns.saturating_sub(last));
+        if selected_quad.is_none()
+            && self.config.visual_fallback_timeout_ns > 0
+            && marker_age_ns.is_some_and(|age| age > self.config.visual_fallback_timeout_ns)
+        {
+            self.failure_reason = TrackingFailureReason::MarkerTimeout;
+            self.selected_marker_center_px = None;
+        }
+        if marker_ambiguous && selected_quad.is_none() {
+            self.failure_reason = TrackingFailureReason::AmbiguousMarkers;
         }
 
         self.make_frame(
@@ -809,9 +931,12 @@ impl ArSession {
             detected_quads,
             icp_result,
             vio_update,
+            selected_quad,
+            marker_ambiguous,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_frame(
         &mut self,
         timestamp_ns: u64,
@@ -819,6 +944,8 @@ impl ArSession {
         detected_quads: Vec<DetectedQuad>,
         icp_result: Option<RefinedPose>,
         vio_update: Option<VioUpdate>,
+        selected_quad: Option<DetectedQuad>,
+        marker_ambiguous: bool,
     ) -> ArFrame {
         let state =
             if self.running && self.locked && self.failure_reason == TrackingFailureReason::None {
@@ -849,6 +976,7 @@ impl ArSession {
             } else {
                 Vec::new()
             };
+        let quad_candidate_count = detected_quads.len();
         ArFrame {
             timestamp_ns,
             camera: ArCamera {
@@ -865,6 +993,48 @@ impl ArSession {
             icp_result,
             vio_update,
             cad_center: self.cad_center,
+            selected_quad,
+            quad_candidate_count,
+            marker_ambiguous,
+            marker_age_ns: self
+                .last_marker_validation_ns
+                .map(|last| timestamp_ns.saturating_sub(last)),
+        }
+    }
+
+    fn select_quad(
+        &self,
+        quads: &[DetectedQuad],
+        max_match_px: f32,
+    ) -> (Option<DetectedQuad>, bool) {
+        let Some(previous_center) = self.selected_marker_center_px else {
+            if quads.is_empty() {
+                return (None, false);
+            }
+            if quads.len() > 1 {
+                let largest = quads[0].area_px;
+                let runner_up = quads[1].area_px;
+                let area_gain = self.config.marker_switch_area_gain;
+                if area_gain > 1.0 && largest < runner_up * area_gain {
+                    return (None, true);
+                }
+            }
+            return (quads.first().copied(), false);
+        };
+
+        let matched = quads.iter().min_by(|left, right| {
+            Self::center_distance(left.center_px(), previous_center)
+                .total_cmp(&Self::center_distance(right.center_px(), previous_center))
+        });
+        match matched {
+            Some(marker)
+                if Self::center_distance(marker.center_px(), previous_center) <= max_match_px =>
+            {
+                (Some(*marker), false)
+            }
+            None => (None, false),
+            Some(_) if quads.len() == 1 => (None, false),
+            _ => (None, quads.len() > 1),
         }
     }
 
@@ -899,10 +1069,15 @@ impl ArSession {
                 confidences.push(1.0);
             }
         }
+
         PointCloud {
             points,
             confidences,
             timestamp_ns,
         }
+    }
+
+    fn center_distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+        (a[0] - b[0]).hypot(a[1] - b[1])
     }
 }
