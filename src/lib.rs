@@ -9,6 +9,12 @@
 //!    zero-allocation Sobel edge detection, an $O(N)$ Felzenszwalb Euclidean Distance Transform,
 //!    and Huber-weighted $\mathrm{SE}(3)$ Gauss–Newton / Levenberg–Marquardt optimization.
 //! 4. Smooth frame-to-frame output with [`PoseSmoother`].
+//!
+//! Camera initialization can also use anonymous quads, externally identified markers of different
+//! physical shapes, or any external detector that supplies stable CAD keypoints. Multi-target
+//! consumers can solve every identified object independently with `solve_identified_shapes`.
+//! Anonymous marker candidates use continuity/ambiguity state in [`ArSession`]; they are not given
+//! a persistent identity or decoded payload.
 
 pub mod camera;
 pub mod distance_transform;
@@ -20,6 +26,8 @@ pub mod object_detection;
 pub mod pnp;
 pub mod quad;
 pub mod session;
+mod session_camera;
+mod session_config;
 mod session_geometry;
 pub mod vio;
 

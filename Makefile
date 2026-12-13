@@ -4,7 +4,7 @@ CARGO ?= cargo
 ANDROID_BUILD := ./apps/android/scripts/build-android.sh
 
 .PHONY: help fmt fmt-check lint fix test test-layout test-msrv docs package check quality
-.PHONY: examples pnp synthetic ar linux native-apps android coverage mutate bench
+.PHONY: examples pnp synthetic ar multi-object linux native-apps android coverage mutate bench
 .PHONY: clean update audit deny
 
 help: ## Show available tasks
@@ -64,7 +64,7 @@ check: fmt-check lint test test-layout docs package native-apps ## Run all fast 
 
 quality: check coverage mutate ## Run release, coverage, and mutation gates
 
-examples: pnp synthetic ar ## Build and run every synthetic example
+examples: pnp synthetic ar multi-object ## Build and run every synthetic example
 
 pnp: ## Run PnP and quad example
 	$(CARGO) run --release --example pnp_and_quad
@@ -74,6 +74,9 @@ synthetic: ## Run synthetic Edge-ICP example
 
 ar: ## Run AR-session example
 	$(CARGO) run --release --example ar_session_demo
+
+multi-object: ## Run external-detector multi-object adapter example
+	$(CARGO) run --release --example multi_object_adapter
 
 native-apps: ## Test the shared, Linux, and Android Rust layers
 	$(CARGO) test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
@@ -88,7 +91,7 @@ android: ## Build all Android JNI ABIs and the debug APK
 
 coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 	@mkdir -p target/llvm-cov
-	$(CARGO) llvm-cov --all-targets --all-features --lcov --output-path target/llvm-cov/lcov.info
+	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 95 --lcov --output-path target/llvm-cov/lcov.info
 
 mutate: ## Run mutation tests (requires cargo-mutants)
 	$(CARGO) mutants --all-features --jobs 6 --timeout 30 --minimum-test-timeout 2
@@ -97,10 +100,10 @@ bench: ## Run Criterion PnP, distance-field, session, and ICP benchmarks
 	$(CARGO) bench --bench core
 
 audit: ## Audit dependencies for vulnerabilities (requires cargo-audit)
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/native-demo-core/Cargo.lock --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/linux/Cargo.lock --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/android-rust/Cargo.lock --ignore RUSTSEC-2024-0436
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db"
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/native-demo-core/Cargo.lock
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/linux/Cargo.lock
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/android-rust/Cargo.lock
 
 deny: ## Check dependency and license policy (requires cargo-deny)
 	$(CARGO) deny check

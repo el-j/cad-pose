@@ -264,16 +264,16 @@ The integration tests use deterministic synthetic frames, making the validation 
 
 `make bench` runs Criterion benchmarks for PnP, RANSAC, the distance field, quad detection,
 session updates, and Edge-ICP. Indicative measurements from the current release candidate on an
-Apple M3 Pro (Rust 1.99.1, release profile) are:
+Apple M3 Pro (Rust 1.100.1, release profile) are:
 
 | Workload | Median |
 | --- | ---: |
-| Four-point PnP | 14.5 µs |
-| RANSAC PnP, eight points/one outlier | 1.43 ms |
-| Distance field, 640×480 step image | 3.08 ms |
-| Quad detect + solve, 320×240 | 241 µs |
-| `ArSession::update`, 320×240 | 465 µs |
-| Edge-ICP, 480×270 synthetic triangle | 1.77 ms |
+| Four-point PnP | 12.29 µs |
+| RANSAC PnP, eight points/one outlier | 85.0 µs |
+| Distance field, 640×480 step image | 3.24 ms |
+| Quad detect + solve, 320×240 | 252 µs |
+| `ArSession::update`, 320×240 | 489 µs |
+| Edge-ICP, 480×270 synthetic triangle | 1.90 ms |
 
 These are reproducible synthetic workloads, not universal camera guarantees. Use the benchmark
 suite and a representative hardware/device camera for production sizing.

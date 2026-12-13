@@ -142,6 +142,19 @@ fn zero_intrinsics_are_guarded_during_unprojection() {
     assert!(invalid.unproject([f32::INFINITY, 0.0])[0].is_nan());
 }
 
+#[test]
+fn intrinsic_validity_rejects_every_degenerate_axis_and_dimension() {
+    assert!(!PinholeIntrinsics::new(0.0, 500.0, 0.0, 0.0, 640, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(-1.0, 500.0, 0.0, 0.0, 640, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(500.0, 0.0, 0.0, 0.0, 640, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(500.0, -1.0, 0.0, 0.0, 640, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(500.0, 500.0, 0.0, 0.0, 0, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(500.0, 500.0, 0.0, 0.0, 640, 0).is_valid());
+    assert!(!PinholeIntrinsics::new(f32::INFINITY, 500.0, 0.0, 0.0, 640, 480).is_valid());
+    assert!(!PinholeIntrinsics::new(500.0, 500.0, f32::NAN, 0.0, 640, 480).is_valid());
+    assert!(PinholeIntrinsics::new(500.0, 500.0, 320.0, 240.0, 640, 480).is_valid());
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn serde_feature_round_trips_supported_public_types() {

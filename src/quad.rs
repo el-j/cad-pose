@@ -291,17 +291,33 @@ pub fn solve_identified_marker(
     definition: MarkerDefinition,
     intrinsics: &PinholeIntrinsics,
 ) -> Result<DetectedQuad, crate::PoseError> {
-    if observation.id != definition.id {
-        return Err(crate::PoseError::MarkerIdMismatch {
-            expected: definition.id,
-            got: observation.id,
-        });
+    if definition.size_xy[0] <= 0.0 || definition.size_xy[1] <= 0.0 {
+        return Err(crate::PoseError::DegenerateGeometry);
     }
-    let solved = solve_planar_quad(definition.size_xy, &observation.corners, intrinsics)?;
+    let hx = definition.size_xy[0] * 0.5;
+    let hy = definition.size_xy[1] * 0.5;
+    let model_points = [
+        [-hx, -hy, 0.0],
+        [hx, -hy, 0.0],
+        [hx, hy, 0.0],
+        [-hx, hy, 0.0],
+    ];
+    let solution = solve_identified_shape(
+        IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: &observation.corners,
+        },
+        IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: &model_points,
+        },
+        intrinsics,
+        crate::RansacConfig::default(),
+    )?;
     Ok(DetectedQuad {
         corners: observation.corners,
-        pose: solved.pose,
-        rmse_px: solved.rmse_px,
+        pose: solution.pnp.pose,
+        rmse_px: solution.pnp.rmse_px,
         area_px: quad_area(&observation.corners),
     })
 }
@@ -312,16 +328,21 @@ pub fn solve_identified_marker_model(
     definition: MarkerModelDefinition,
     intrinsics: &PinholeIntrinsics,
 ) -> Result<IdentifiedMarkerSolution, PoseError> {
-    if observation.id != definition.id {
-        return Err(PoseError::MarkerIdMismatch {
-            expected: definition.id,
-            got: observation.id,
-        });
-    }
-    let pnp = solve_pnp(&definition.corners_3d, &observation.corners, intrinsics)?;
+    let solution = solve_identified_shape(
+        IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: &observation.corners,
+        },
+        IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: &definition.corners_3d,
+        },
+        intrinsics,
+        crate::RansacConfig::default(),
+    )?;
     Ok(IdentifiedMarkerSolution {
         id: observation.id,
-        pnp,
+        pnp: solution.pnp,
         corners: observation.corners,
         area_px: quad_area(&observation.corners),
     })
@@ -336,29 +357,37 @@ pub fn solve_identified_markers(
     definitions: &[MarkerModelDefinition],
     intrinsics: &PinholeIntrinsics,
 ) -> Result<Vec<IdentifiedMarkerSolution>, PoseError> {
-    let mut definitions_by_id = HashMap::new();
-    for definition in definitions {
-        if definitions_by_id
-            .insert(definition.id, *definition)
-            .is_some()
-        {
-            return Err(PoseError::DuplicateMarkerId { id: definition.id });
-        }
-    }
-    let mut seen_observations = HashMap::new();
-    let mut ordered = Vec::with_capacity(observations.len());
-    for observation in observations {
-        if seen_observations.insert(observation.id, ()).is_some() {
-            return Err(PoseError::DuplicateMarkerId { id: observation.id });
-        }
-        let definition = definitions_by_id
-            .get(&observation.id)
-            .ok_or(PoseError::UnknownMarkerDefinition { id: observation.id })?;
-        ordered.push(solve_identified_marker_model(
-            *observation,
-            *definition,
-            intrinsics,
-        )?);
+    let shapes: Vec<_> = observations
+        .iter()
+        .map(|observation| IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: observation.corners.as_slice(),
+        })
+        .collect();
+    let models: Vec<_> = definitions
+        .iter()
+        .map(|definition| IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: definition.corners_3d.as_slice(),
+        })
+        .collect();
+    let solved =
+        solve_identified_shapes(&shapes, &models, intrinsics, crate::RansacConfig::default())?;
+    let observed_corners: HashMap<_, _> = observations
+        .iter()
+        .map(|observation| (observation.id, observation.corners))
+        .collect();
+    let mut ordered = Vec::with_capacity(solved.len());
+    for solution in solved {
+        let corners = observed_corners
+            .get(&solution.id)
+            .ok_or(PoseError::UnknownMarkerDefinition { id: solution.id })?;
+        ordered.push(IdentifiedMarkerSolution {
+            id: solution.id,
+            pnp: solution.pnp,
+            corners: *corners,
+            area_px: quad_area(corners),
+        });
     }
     ordered.sort_unstable_by_key(|solution| solution.id);
     Ok(ordered)
