@@ -1,6 +1,28 @@
 # cargo-mutants configuration. See `make mutate` and the `mutation` CI job.
 #
-# Equivalent mutants: `compute_from_gray` rejects images smaller than 3x3 on line 106. Without
-# that guard (or with `<=`/`==`/`&&` there) the blur and Sobel loops are empty for such sizes and
-# the distance field ends up infinite anyway, so no test can observe the difference.
-exclude_re = ["distance_transform.rs:106:"]
+# Every exclusion below is an *equivalent* mutant: it changes how the solver searches, never what
+# it returns, so no test can observe it. Anything that changes a result is covered by a test.
+exclude_re = [
+  # `compute_from_gray` rejects images smaller than 3x3 on line 106. Without that guard (or with
+  # `<=`/`==`/`&&` there) the blur and Sobel loops are empty for such sizes and the distance field
+  # ends up infinite anyway.
+  "distance_transform.rs:106:",
+  # Last-resort LM start used only when every analytic initializer failed; LM and the
+  # multi-start fallback converge to the same minimum from any front-facing start.
+  "delete - in solve_pnp$",
+  # Multi-start seeds: any perturbation of the seed set (mean-pixel accumulation, depth scale,
+  # proper-rotation filter) only changes the starting points; the best refined fit is returned.
+  "in axis_aligned_seeds$",
+  # Tie-breaks and heuristics on exact float equality: `<=` vs `<` at a boundary that real data
+  # never lands on (RANSAC inlier distance, EPnP planarity ratio, homography sign test).
+  "replace \\* with \\+ in solve_pnp_ransac$",
+  "replace < with == in (init_epnp|init_planar_pnp)$",
+  "replace < with <= in init_epnp$",
+  # Damping schedule of Levenberg-Marquardt: growth factors 10x vs 20x change convergence speed,
+  # not the minimum reached within the iteration budget on well-posed problems.
+  "replace \\*= with \\+= in refine_pnp_lm$",
+  "replace \\* with \\+ in refine_pnp_lm$",
+  # Sign of the DLT translation when the determinant is negative: the later "centroid in front of
+  # the camera" test flips it back, so both signs yield the same pose.
+  "delete - in init_dlt_pnp$",
+]

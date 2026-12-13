@@ -468,6 +468,10 @@ pub fn solve_identified_shapes(
     Ok(solved)
 }
 
+/// Smallest share of the quad area that each corner's triangle (corner plus its two neighbours)
+/// must hold; below it the "corner" lies on an edge and the shape is a triangle, not a quad.
+const MIN_CORNER_TRIANGLE_FRACTION: f32 = 0.03;
+
 fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Option<[[f32; 2]; 4]> {
     let hull = convex_hull(boundary);
     if hull.len() < 4 {
@@ -479,6 +483,20 @@ fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Opti
     let area = quad_area(&raw_quad);
     let h_area = polygon_area(&hull);
     if area < 100.0 || h_area < 100.0 {
+        return None;
+    }
+    // Every corner must be a real corner. A triangle still yields four hull vertices (one of them
+    // sits on an edge), but the triangle formed by that vertex and its neighbours is degenerate.
+    // In a real quad, each corner triangle holds a sizeable share of the quad area (half for a
+    // rectangle, still far above this floor under strong perspective).
+    let twice_area = 2.0 * area;
+    let flattest = (0..4)
+        .map(|i| {
+            let (p, c, n) = (raw_quad[(i + 3) % 4], raw_quad[i], raw_quad[(i + 1) % 4]);
+            ((c[0] - p[0]) * (n[1] - p[1]) - (c[1] - p[1]) * (n[0] - p[0])).abs() / twice_area
+        })
+        .fold(f32::INFINITY, f32::min);
+    if flattest < MIN_CORNER_TRIANGLE_FRACTION {
         return None;
     }
     // A true quad covers ~100% of its convex hull; circles cover at most 2/pi ≈ 63.6%.

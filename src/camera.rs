@@ -365,40 +365,78 @@ mod tests {
     use nalgebra::SVector;
 
     #[test]
-    fn projection_jacobian_matches_finite_difference_for_distorted_camera() {
-        let mut camera = PinholeIntrinsics::new(520.0, 460.0, 301.0, 219.0, 640, 480);
-        camera.k1 = 0.04;
-        camera.k2 = 0.006;
-        let point = [0.23, -0.17, 1.8];
-        let jacobian = camera
-            .projection_jacobian(point)
-            .expect("point should be in front of the camera");
-        let epsilon = 1e-4;
-
-        for column in 0..6 {
-            let mut positive = SVector::<f32, 6>::zeros();
-            let mut negative = SVector::<f32, 6>::zeros();
-            positive[column] = epsilon;
-            negative[column] = -epsilon;
-            let positive_pose = Pose6D::identity().apply_left_twist(&positive);
-            let negative_pose = Pose6D::identity().apply_left_twist(&negative);
-            let positive_uv = camera
-                .project(positive_pose.transform_point(point))
-                .expect("positive perturbation stays visible");
-            let negative_uv = camera
-                .project(negative_pose.transform_point(point))
-                .expect("negative perturbation stays visible");
-            for row in 0..2 {
-                let numerical = (positive_uv[row] - negative_uv[row]) / (2.0 * epsilon);
-                let tolerance = 0.02 + jacobian[row][column].abs() * 0.02;
-                assert!(
-                    (numerical - jacobian[row][column]).abs() < tolerance,
-                    "row={row} column={column} numerical={numerical} analytical={}",
-                    jacobian[row][column]
-                );
+    fn projection_jacobian_matches_finite_difference_for_every_distortion_mix() {
+        let points = [
+            [0.23, -0.17, 1.8],
+            [-0.4, 0.3, 0.9],
+            [0.0, 0.55, 1.2],
+            [0.6, 0.0, 2.5],
+            [-0.15, -0.45, 0.7],
+            [0.05, 0.02, 0.4],
+        ];
+        for (k1, k2) in [
+            (0.0, 0.0),
+            (0.04, 0.006),
+            (0.08, 0.0),
+            (0.0, 0.03),
+            (-0.06, 0.01),
+        ] {
+            let mut camera = PinholeIntrinsics::new(520.0, 460.0, 301.0, 219.0, 640, 480);
+            camera.k1 = k1;
+            camera.k2 = k2;
+            for point in points {
+                let jacobian = camera
+                    .projection_jacobian(point)
+                    .expect("point should be in front of the camera");
+                // Large enough that f32 rounding of pixel values (~3e-5) is negligible.
+                let epsilon = 2e-3;
+                for column in 0..6 {
+                    let mut positive = SVector::<f32, 6>::zeros();
+                    let mut negative = SVector::<f32, 6>::zeros();
+                    positive[column] = epsilon;
+                    negative[column] = -epsilon;
+                    let positive_pose = Pose6D::identity().apply_left_twist(&positive);
+                    let negative_pose = Pose6D::identity().apply_left_twist(&negative);
+                    let positive_uv = camera
+                        .project(positive_pose.transform_point(point))
+                        .expect("positive perturbation stays visible");
+                    let negative_uv = camera
+                        .project(negative_pose.transform_point(point))
+                        .expect("negative perturbation stays visible");
+                    for row in 0..2 {
+                        let numerical = (positive_uv[row] - negative_uv[row]) / (2.0 * epsilon);
+                        let tolerance = 0.05 + jacobian[row][column].abs() * 0.01;
+                        assert!(
+                            (numerical - jacobian[row][column]).abs() < tolerance,
+                            "k=({k1},{k2}) point={point:?} row={row} column={column} \
+                             numerical={numerical} analytical={}",
+                            jacobian[row][column]
+                        );
+                    }
+                }
             }
         }
+    }
 
+    #[test]
+    fn projection_jacobian_requires_positive_depth() {
+        let camera = PinholeIntrinsics::new(500.0, 500.0, 320.0, 240.0, 640, 480);
         assert!(camera.projection_jacobian([0.0, 0.0, 0.0]).is_none());
+        assert!(camera.projection_jacobian([0.0, 0.0, 1.0e-6]).is_none());
+        assert!(camera.projection_jacobian([0.0, 0.0, -1.0]).is_none());
+        assert!(camera.projection_jacobian([0.0, 0.0, 2.0e-6]).is_some());
+        // On the optical axis the translation block is just the focal length over depth.
+        let jacobian = camera
+            .projection_jacobian([0.0, 0.0, 2.0])
+            .expect("in front");
+        assert_eq!(jacobian[0][3], 250.0);
+        assert_eq!(jacobian[1][4], 250.0);
+        assert_eq!(jacobian[0][4], 0.0);
+        assert_eq!(jacobian[1][3], 0.0);
+        assert_eq!(jacobian[0][5], 0.0);
+        // Anisotropic focal lengths scale each row independently.
+        let wide = PinholeIntrinsics::new(500.0, 250.0, 320.0, 240.0, 640, 480);
+        let jacobian = wide.projection_jacobian([0.0, 0.0, 2.0]).expect("in front");
+        assert_eq!((jacobian[0][3], jacobian[1][4]), (250.0, 125.0));
     }
 }

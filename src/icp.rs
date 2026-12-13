@@ -297,19 +297,12 @@ fn run_level(
         use_cauchy,
     } = params;
     let mut lambda = 1e-2_f32;
-    let mut last_stats = LevelStats {
-        mean_residual_px: f32::INFINITY,
-        inlier_ratio: 0.0,
-        inliers: 0,
-    };
-
     for _ in 0..max_iters {
         let cam_obj = pose.camera_origin_in_object();
         let mut h = Matrix6::<f32>::zeros();
         let mut g = Vector6::<f32>::zeros();
         let mut total_visible = 0usize;
         let mut inliers = 0usize;
-        let mut sum_res = 0.0_f32;
         let cur_cost = eval_robust_cost(
             model,
             dt,
@@ -343,7 +336,6 @@ fn run_level(
             let g_norm = (du * du + dv * dv).sqrt();
             if g_norm < 1e-4 {
                 inliers += 1;
-                sum_res += dist;
                 continue;
             }
 
@@ -378,23 +370,12 @@ fn run_level(
 
             h += (j * j.transpose()) * w;
             g += j * (w * dist);
-            sum_res += dist;
             inliers += 1;
         }
 
         if total_visible == 0 {
             return Err(PoseError::NoVisibleEdges);
         }
-
-        last_stats = LevelStats {
-            mean_residual_px: if inliers > 0 {
-                sum_res / (inliers as f32)
-            } else {
-                max_residual
-            },
-            inlier_ratio: (inliers as f32) / (total_visible as f32),
-            inliers,
-        };
 
         if inliers < min_inliers {
             break;
@@ -431,11 +412,14 @@ fn run_level(
         }
     }
 
-    if max_iters > 0 {
-        last_stats = measure_level_stats(model, dt, intrinsics, pose, max_residual);
-    }
-
-    Ok(last_stats)
+    // Always describe the pose actually returned, also when this level was given no iterations.
+    Ok(measure_level_stats(
+        model,
+        dt,
+        intrinsics,
+        pose,
+        max_residual,
+    ))
 }
 
 fn measure_level_stats(
@@ -555,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_iteration_level_returns_initial_statistics() {
+    fn zero_iteration_level_measures_and_leaves_the_pose_untouched() {
         let model = EdgeModel::from_triangles(
             &[[-0.04, -0.04, 0.0], [0.04, -0.04, 0.0], [0.0, 0.04, 0.0]],
             &[[0, 1, 2]],
@@ -568,10 +552,12 @@ mod tests {
             nalgebra::Vector3::new(0.0, 0.0, 0.5),
         );
         let stats = run_level(&model, &workspace, &camera, &mut pose, level(0, true))
-            .expect("zero iterations returns initial statistics");
-        assert_eq!(stats.inliers, 0);
-        assert_eq!(stats.inlier_ratio, 0.0);
-        assert!(stats.mean_residual_px.is_infinite());
+            .expect("zero iterations still reports statistics");
+        let measured = measure_level_stats(&model, &workspace, &camera, &pose, 40.0);
+        assert_eq!(stats.inliers, measured.inliers);
+        assert_eq!(stats.inlier_ratio, measured.inlier_ratio);
+        assert_eq!(stats.mean_residual_px, measured.mean_residual_px);
+        assert_eq!(pose.translation.z, 0.5, "no iteration, no movement");
     }
 
     #[test]
