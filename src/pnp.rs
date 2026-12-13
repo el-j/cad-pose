@@ -654,6 +654,10 @@ fn init_dlt_pnp(
 }
 
 fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
+    // A non-finite matrix has no meaningful nearest rotation; the SVD would return NaNs.
+    if !m.iter().all(|value| value.is_finite()) {
+        return None;
+    }
     let svd = m.try_svd(true, true, f32::EPSILON, MAX_SVD_ITERS)?;
     let u = svd.u?;
     let vt = svd.v_t?;
@@ -831,6 +835,33 @@ mod tests {
         let collinear = [[0.0, 0.0, 0.0]; 4];
         assert!(init_epnp(&collinear, &[[0.0; 2]; 4], &camera).is_none());
         assert!(init_planar_pnp(&collinear, &[[0.0; 2]; 4], &camera).is_none());
+    }
+
+    #[test]
+    fn non_finite_input_makes_every_initializer_fail_instead_of_returning_garbage() {
+        let (camera, _, points, pixels) = synthetic();
+        let mut nan_pixels = pixels.clone();
+        for pixel in &mut nan_pixels {
+            *pixel = [f32::NAN, f32::NAN];
+        }
+        let mut nan_points = points.clone();
+        for point in &mut nan_points {
+            *point = [f32::NAN; 3];
+        }
+        for init in [init_epnp, init_dlt_pnp, init_planar_pnp] {
+            for (p3, p2) in [(&points, &nan_pixels), (&nan_points, &pixels)] {
+                if let Some(pose) = init(&p3[..8], &p2[..8], &camera) {
+                    assert!(
+                        pose.translation.iter().any(|v| !v.is_finite()),
+                        "a finite pose from non-finite data"
+                    );
+                }
+            }
+        }
+        let nan_matrix = Matrix3::from_element(f32::NAN);
+        assert!(nearest_rotation(&nan_matrix).is_none());
+        let nan_vectors = [Vector3::new(f32::NAN, 0.0, 0.0); 4];
+        assert!(kabsch_align(&nan_vectors, &nan_vectors).is_none());
     }
 
     #[test]

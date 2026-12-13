@@ -303,6 +303,19 @@ impl VisualInertialTracker {
         let mut kept: Vec<[f32; 2]> = Vec::with_capacity(self.features.len());
         let fb_sq = self.config.max_fb_error_px * self.config.max_fb_error_px;
 
+        let prev_pyramid = Pyramid {
+            fine: &self.prev_gray,
+            coarse: &self.prev_half,
+            width,
+            height,
+            coarse_width: hw,
+            coarse_height: hh,
+        };
+        let curr_pyramid = Pyramid {
+            fine: gray,
+            coarse: &self.curr_half,
+            ..prev_pyramid
+        };
         for &pt in &self.features {
             // Predict initial KLT position using IMU rotation so fast turns stay inside the patch!
             let ray = intrinsics.unproject(pt);
@@ -311,29 +324,9 @@ impl VisualInertialTracker {
                 .project([rot_ray.x, rot_ray.y, rot_ray.z])
                 .unwrap_or(pt);
 
-            if let Some(curr_pt) = track_klt_pyramid(
-                &self.prev_gray,
-                &self.prev_half,
-                gray,
-                &self.curr_half,
-                width,
-                height,
-                hw,
-                hh,
-                pt,
-                init_guess,
-            ) && let Some(back_pt) = track_klt_pyramid(
-                gray,
-                &self.curr_half,
-                &self.prev_gray,
-                &self.prev_half,
-                width,
-                height,
-                hw,
-                hh,
-                curr_pt,
-                pt,
-            ) {
+            if let Some(curr_pt) = track_klt_pyramid(&prev_pyramid, &curr_pyramid, pt, init_guess)
+                && let Some(back_pt) = track_klt_pyramid(&curr_pyramid, &prev_pyramid, curr_pt, pt)
+            {
                 let err_sq = (back_pt[0] - pt[0]).powi(2) + (back_pt[1] - pt[1]).powi(2);
                 if err_sq <= fb_sq {
                     pairs.push((pt, curr_pt));
@@ -448,34 +441,38 @@ fn solve_derotated_translation(
     t
 }
 
+/// A grayscale image and its 2x downsampled copy, with both sizes.
+#[derive(Clone, Copy)]
+struct Pyramid<'a> {
+    fine: &'a [u8],
+    coarse: &'a [u8],
+    width: usize,
+    height: usize,
+    coarse_width: usize,
+    coarse_height: usize,
+}
+
 /// 2-level pyramidal Lucas–Kanade (KLT) sparse feature tracker (`7 × 7` patch, inverse-compositional).
-#[allow(clippy::too_many_arguments)]
 fn track_klt_pyramid(
-    prev_fine: &[u8],
-    prev_coarse: &[u8],
-    curr_fine: &[u8],
-    curr_coarse: &[u8],
-    w: usize,
-    h: usize,
-    hw: usize,
-    hh: usize,
+    prev: &Pyramid<'_>,
+    curr: &Pyramid<'_>,
     pt_prev: [f32; 2],
     init_curr: [f32; 2],
 ) -> Option<[f32; 2]> {
     let coarse = track_klt_level(
-        prev_coarse,
-        curr_coarse,
-        hw,
-        hh,
+        prev.coarse,
+        curr.coarse,
+        prev.coarse_width,
+        prev.coarse_height,
         [pt_prev[0] * 0.5, pt_prev[1] * 0.5],
         [init_curr[0] * 0.5, init_curr[1] * 0.5],
         6,
     )?;
     track_klt_level(
-        prev_fine,
-        curr_fine,
-        w,
-        h,
+        prev.fine,
+        curr.fine,
+        prev.width,
+        prev.height,
         pt_prev,
         [coarse[0] * 2.0, coarse[1] * 2.0],
         8,

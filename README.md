@@ -27,7 +27,8 @@ Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no
 cargo add cad-pose
 ```
 
-The minimum supported Rust version is **1.100.1**.
+The minimum supported Rust version of the library is **1.88**, tested in CI. Development, the
+demo apps and releases use the pinned **1.100.1** toolchain (`rust-toolchain.toml`).
 
 ## Quick start
 

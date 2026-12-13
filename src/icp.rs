@@ -121,7 +121,10 @@ pub fn refine_edge_icp(
 }
 
 /// Refines an initial 6DoF pose using custom [`IcpConfig`].
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public 0.x signature kept stable; a parameter struct would be a breaking change"
+)]
 pub fn refine_edge_icp_with_config(
     model: &EdgeModel,
     gray_image: &[u8],
@@ -174,11 +177,13 @@ pub fn refine_edge_icp_with_config(
                 &workspace.coarse_dt,
                 &coarse_k,
                 &mut pose,
-                config.coarse_iterations,
-                huber_delta_px * 0.75,
-                max_residual_px * 0.75,
-                config.min_inliers,
-                false,
+                LevelParams {
+                    max_iters: config.coarse_iterations,
+                    huber_delta: huber_delta_px * 0.75,
+                    max_residual: max_residual_px * 0.75,
+                    min_inliers: config.min_inliers,
+                    use_cauchy: false,
+                },
             );
         }
     }
@@ -219,11 +224,13 @@ pub fn refine_edge_icp_with_config(
         &workspace.fine_dt,
         intrinsics,
         &mut pose,
-        config.fine_iterations,
-        huber_delta_px * 0.6,
-        max_residual_px,
-        config.min_inliers,
-        true,
+        LevelParams {
+            max_iters: config.fine_iterations,
+            huber_delta: huber_delta_px * 0.6,
+            max_residual: max_residual_px,
+            min_inliers: config.min_inliers,
+            use_cauchy: true,
+        },
     )?;
 
     let mut final_robust_cost = eval_robust_cost(
@@ -265,18 +272,30 @@ struct LevelStats {
     inliers: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_level(
-    model: &EdgeModel,
-    dt: &DistanceFieldWorkspace,
-    intrinsics: &PinholeIntrinsics,
-    pose: &mut Pose6D,
+/// Robust-loss settings of one pyramid level of the Edge-ICP solver.
+#[derive(Clone, Copy)]
+struct LevelParams {
     max_iters: usize,
     huber_delta: f32,
     max_residual: f32,
     min_inliers: usize,
     use_cauchy: bool,
+}
+
+fn run_level(
+    model: &EdgeModel,
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pose: &mut Pose6D,
+    params: LevelParams,
 ) -> Result<LevelStats, PoseError> {
+    let LevelParams {
+        max_iters,
+        huber_delta,
+        max_residual,
+        min_inliers,
+        use_cauchy,
+    } = params;
     let mut lambda = 1e-2_f32;
     let mut last_stats = LevelStats {
         mean_residual_px: f32::INFINITY,
@@ -515,6 +534,16 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    fn level(max_iters: usize, use_cauchy: bool) -> LevelParams {
+        LevelParams {
+            max_iters,
+            huber_delta: 3.0,
+            max_residual: 40.0,
+            min_inliers: 1,
+            use_cauchy,
+        }
+    }
     use crate::{EdgeConfig, EdgePoint};
 
     #[test]
@@ -538,10 +567,8 @@ mod tests {
             nalgebra::UnitQuaternion::identity(),
             nalgebra::Vector3::new(0.0, 0.0, 0.5),
         );
-        let stats = run_level(
-            &model, &workspace, &camera, &mut pose, 0, 3.0, 40.0, 1, true,
-        )
-        .expect("zero iterations returns initial statistics");
+        let stats = run_level(&model, &workspace, &camera, &mut pose, level(0, true))
+            .expect("zero iterations returns initial statistics");
         assert_eq!(stats.inliers, 0);
         assert_eq!(stats.inlier_ratio, 0.0);
         assert!(stats.mean_residual_px.is_infinite());
@@ -562,9 +589,7 @@ mod tests {
         let camera = PinholeIntrinsics::new(500.0, 500.0, 32.0, 24.0, 64, 48);
         let mut pose = Pose6D::identity();
         assert!(matches!(
-            run_level(
-                &model, &workspace, &camera, &mut pose, 1, 3.0, 40.0, 1, false
-            ),
+            run_level(&model, &workspace, &camera, &mut pose, level(1, false)),
             Err(PoseError::NoVisibleEdges)
         ));
     }

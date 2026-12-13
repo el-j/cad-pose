@@ -403,6 +403,18 @@ impl Default for ArSession {
     }
 }
 
+/// Per-frame results gathered by [`ArSession::update`] before the public [`ArFrame`] is built.
+#[derive(Default)]
+struct FrameInputs {
+    timestamp_ns: u64,
+    light_estimate: LightEstimate,
+    detected_quads: Vec<DetectedQuad>,
+    icp_result: Option<RefinedPose>,
+    vio_update: Option<VioUpdate>,
+    selected_quad: Option<DetectedQuad>,
+    marker_ambiguous: bool,
+}
+
 impl ArSession {
     /// Creates a new paused [`ArSession`] with the given [`SessionConfig`].
     #[must_use]
@@ -628,28 +640,18 @@ impl ArSession {
     ) -> ArFrame {
         if !intrinsics.is_valid() {
             self.failure_reason = TrackingFailureReason::BadState;
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
-                LightEstimate::default(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
         self.last_intrinsics = *intrinsics;
 
         if !self.running {
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
-                LightEstimate::default(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 1. Lighting estimation & darkness check (strided mean luma).
@@ -666,15 +668,11 @@ impl ArSession {
                 self.failure_reason = TrackingFailureReason::MarkerTimeout;
                 self.selected_marker_center_px = None;
             }
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
                 light_estimate,
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 2. Optional fiducial quad auto-detection for instant cold-start lock.
@@ -705,15 +703,14 @@ impl ArSession {
             if !marker_ambiguous {
                 self.failure_reason = TrackingFailureReason::BadState;
             }
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
                 light_estimate,
                 detected_quads,
-                None,
-                None,
                 selected_quad,
                 marker_ambiguous,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 3. 6DoF KLT + IMU VIO frame update.
@@ -793,7 +790,7 @@ impl ArSession {
             self.failure_reason = TrackingFailureReason::AmbiguousMarkers;
         }
 
-        self.make_frame(
+        self.make_frame(FrameInputs {
             timestamp_ns,
             light_estimate,
             detected_quads,
@@ -801,20 +798,19 @@ impl ArSession {
             vio_update,
             selected_quad,
             marker_ambiguous,
-        )
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn make_frame(
-        &mut self,
-        timestamp_ns: u64,
-        light_estimate: LightEstimate,
-        detected_quads: Vec<DetectedQuad>,
-        icp_result: Option<RefinedPose>,
-        vio_update: Option<VioUpdate>,
-        selected_quad: Option<DetectedQuad>,
-        marker_ambiguous: bool,
-    ) -> ArFrame {
+    fn make_frame(&mut self, inputs: FrameInputs) -> ArFrame {
+        let FrameInputs {
+            timestamp_ns,
+            light_estimate,
+            detected_quads,
+            icp_result,
+            vio_update,
+            selected_quad,
+            marker_ambiguous,
+        } = inputs;
         let state =
             if self.running && self.locked && self.failure_reason == TrackingFailureReason::None {
                 TrackingState::Tracking

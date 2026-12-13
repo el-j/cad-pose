@@ -35,8 +35,8 @@ test: ## Run all crate targets and feature configurations
 	$(CARGO) test --all-targets --all-features
 	$(CARGO) test --all-targets --no-default-features
 
-test-msrv: ## Test every Rust target on the declared Rust 1.100.1 MSRV
-	$(CARGO) +1.100.1 test --all-targets --all-features
+test-msrv: ## Test the library on its declared Rust 1.88 MSRV, the demos on their pinned 1.100.1
+	$(CARGO) +1.88 test --all-targets --all-features
 	$(CARGO) +1.100.1 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/linux/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/android-rust/Cargo.toml --all-targets
@@ -91,7 +91,7 @@ android: ## Build all Android JNI ABIs and the debug APK
 
 coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 	@mkdir -p target/llvm-cov
-	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 95 --lcov --output-path target/llvm-cov/lcov.info
+	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 96 --lcov --output-path target/llvm-cov/lcov.info
 
 mutate: ## Run mutation tests (requires cargo-mutants)
 	$(CARGO) mutants --all-features --jobs 6 --timeout 30 --minimum-test-timeout 2

@@ -4,7 +4,6 @@ package com.cadpose.demo
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -191,7 +190,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     CameraCharacteristics.LENS_INTRINSIC_CALIBRATION,
                 ),
                 camera2Info.getCameraCharacteristic(CameraCharacteristics.LENS_DISTORTION),
-                camera2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                camera2Info.getCameraCharacteristic(
+                    CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE,
+                )?.let { SensorRect(it.left, it.top, it.right, it.bottom) },
             )
             cameraSensorOrientationDegrees =
                 camera2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
@@ -284,10 +285,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             Sensor.TYPE_ACCELEROMETER -> {
                 // Device sensors: +Y points up and +Z toward the user. Camera optical axes:
                 // +X right, +Y down, +Z into the scene.
-                lastAccel = toCameraSensorAxes(event.values)
+                lastAccel = toCameraSensorAxes(event.values, cameraSensorOrientationDegrees)
             }
             Sensor.TYPE_GYROSCOPE -> {
-                val gyro = toCameraSensorAxes(event.values)
+                val gyro = toCameraSensorAxes(event.values, cameraSensorOrientationDegrees)
                 synchronized(trackerLock) {
                     NativeTracker.nativePushImu(
                         nativeHandle,
@@ -302,70 +303,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
 
-        }
-    }
-
-    private fun toCameraSensorAxes(values: FloatArray): FloatArray {
-        val x = values[0]
-        val y = -values[1]
-        val z = -values[2]
-        val angle = Math.toRadians(-cameraSensorOrientationDegrees.toDouble())
-        val cos = kotlin.math.cos(angle).toFloat()
-        val sin = kotlin.math.sin(angle).toFloat()
-        return floatArrayOf(cos * x - sin * y, sin * x + cos * y, z)
-    }
-}
-
-private data class CameraCalibration(
-    val fx: Float,
-    val fy: Float,
-    val cx: Float,
-    val cy: Float,
-    val k1: Float,
-    val k2: Float,
-    val activeArray: Rect,
-) {
-    fun forImage(width: Int, height: Int): CameraCalibration {
-        val sx = width / activeArray.width().toFloat()
-        val sy = height / activeArray.height().toFloat()
-        return copy(
-            fx = fx * sx,
-            fy = fy * sy,
-            cx = (cx - activeArray.left) * sx,
-            cy = (cy - activeArray.top) * sy,
-        )
-    }
-
-    companion object {
-        fun fromCharacteristics(
-            intrinsic: FloatArray?,
-            distortion: FloatArray?,
-            activeArray: Rect?,
-        ): CameraCalibration? {
-            if (intrinsic == null || intrinsic.size < 5 || activeArray == null || activeArray.isEmpty) {
-                return null
-            }
-            val invalidDistortion = distortion != null
-                && (distortion.size < 2
-                    || distortion.any { !it.isFinite() }
-                    || distortion.drop(2).any { kotlin.math.abs(it) > 1e-6f })
-            if (intrinsic.take(5).any { !it.isFinite() }
-                || intrinsic[0] <= 0f
-                || intrinsic[1] <= 0f
-                || kotlin.math.abs(intrinsic[4]) > 1e-4f
-                || invalidDistortion
-            ) {
-                return null
-            }
-            return CameraCalibration(
-                fx = intrinsic[0],
-                fy = intrinsic[1],
-                cx = intrinsic[2],
-                cy = intrinsic[3],
-                k1 = distortion?.get(0) ?: 0f,
-                k2 = distortion?.get(1) ?: 0f,
-                activeArray = activeArray,
-            )
         }
     }
 }

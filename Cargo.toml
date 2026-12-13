@@ -2,7 +2,7 @@
 name = "cad-pose"
 version = "0.3.2"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Pure-Rust 3D CAD model-based 6DoF pose tracking: EPnP, O(N) Distance Transform, and Huber-weighted SE(3) Edge-ICP with zero C/C++ dependencies"
 repository = "https://github.com/el-j/cad-pose"
@@ -18,7 +18,7 @@ glam = ["dep:glam"]
 serde = ["dep:serde", "nalgebra/serde-serialize"]
 
 [dependencies]
-nalgebra = "0.35"
+nalgebra = "0.34"
 thiserror = "2"
 glam = { version = "0.34", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

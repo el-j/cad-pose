@@ -1,0 +1,6 @@
+# cargo-mutants configuration. See `make mutate` and the `mutation` CI job.
+#
+# Equivalent mutants: `compute_from_gray` rejects images smaller than 3x3 on line 106. Without
+# that guard (or with `<=`/`==`/`&&` there) the blur and Sobel loops are empty for such sizes and
+# the distance field ends up infinite anyway, so no test can observe the difference.
+exclude_re = ["distance_transform.rs:106:"]

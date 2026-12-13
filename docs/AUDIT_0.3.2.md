@@ -142,3 +142,60 @@ Criterion run on Apple M3 Pro, Rust 1.100.1, optimized release profile:
 
 These synthetic measurements support regression comparison but are not production guarantees for
 phone CPUs, camera noise, resolution, detector latency, or scene complexity.
+
+## Independent re-check (consumer project, 2026-12-13)
+
+Measured on the staged tree after 0.3.2 (`04e9638` plus staged changes), Rust 1.100.1.
+
+| Audit finding | Status | Evidence |
+|---|---|---|
+| fmt, clippy `-D warnings`, doc `-D warnings`, all tests | Still green | re-run |
+| `is_valid` mutants (4 missed) | **Fixed** | `cargo mutants -F PinholeIntrinsics::is_valid`: none missed |
+| `distance_transform.rs:159` test hang | **Fixed** | no timeout in the re-run |
+| Duplicated marker solvers | **Fixed** | marker, marker-model and plural forms now route through `solve_identified_shape` |
+| `session.rs` too large | **Improved** (1083 to 951 lines; `session_camera.rs`, `session_config.rs` split out) | still the largest file |
+| `CONTRIBUTING.md` Rust version, template placeholders, demo toolchain pin | **Fixed** | |
+| Untracked `multi_object_adapter.rs`, `apps/test-scenes/` | **Fixed** (tracked) | |
+| Coverage gate in CI | **Added** (`--fail-under-lines 95`) | measured total is **95.13 %**, margin 0.13 points |
+| Coverage | **Not improved**: 95.13 % (was 95.40 %); `icp.rs` still 89.85 %, `quad.rs` fell to 93.25 %, `session.rs` 92.84 % | `cargo llvm-cov` |
+| Four `#[allow(clippy::too_many_arguments)]` | **Not fixed** (11 `allow(clippy` in `src`) | |
+| Mutation baseline in CI | **Not added** | no `mutants` in workflows |
+| Mutation, `compute_from_gray` | **New misses**: `distance_transform.rs:106` (`width < 3 || height < 3`, 5 mutants: no test with a 2- or 3-pixel side) and `:119` (`2 *` to `+` in the Sobel smoothing), 6 missed of 126 mutants tried in the two targeted functions | `cargo mutants -F ... -F compute_from_gray` |
+| Whole-crate mutation score, Android/Kotlin tests | Still absent (the file above states it honestly) | |
+
+The CI coverage gate is at risk: any further untested line fails it.
+
+### Minimum supported Rust version
+
+The 1.100.1 pin is **self-imposed**, not required by the code:
+
+* With `--ignore-rust-version`, the current tree (nalgebra 0.35) builds and passes on **1.90**. 1.90 is the floor from
+  dependencies (`nalgebra 0.35` needs 1.89, its `wide 1.8` needs 1.90).
+* With `nalgebra = "0.34"` (copy of the tree, scratch only), the library compiles and **all 21 test suites pass on
+  Rust 1.88**. Below that the crate's own code fails: it uses `let` chains (stable in 1.88, in `pnp.rs` and
+  `object_detection.rs`), and nalgebra 0.34 itself fails on 1.85.
+* Dev-dependencies set the test floor: `proptest 1.12` needs 1.88, `criterion 0.8` needs 1.86.
+
+So: a library MSRV of 1.88 is reachable with nalgebra 0.34, and 1.90 with no code change at all by only lowering
+`rust-version`. Keep CI on a pinned latest toolchain for development and add an MSRV job on the declared floor.
+
+## Fixes applied after the re-check
+
+| Item | Result |
+|---|---|
+| MSRV | `rust-version` lowered to **1.88**, `nalgebra` 0.35 to 0.34 (not part of the public API). The CI `msrv` job now runs `cargo +1.88 test --all-targets --all-features`; `make test-msrv` does the same. Development, demos and releases stay on 1.100.1. Verified: all tests pass on 1.88; the three demo apps pass on 1.100.1 with updated lockfiles |
+| Coverage | **96.71 %** lines (was 95.13 %). New: `tests/coverage_gaps.rs` (robust-cost helpers, `solve_identified_shape`/`_marker_model` and their error paths, rectangular-marker validation, an exact Sobel/blur edge-count pin), `tests/session_icp.rs` (the Edge-ICP branch of `ArSession::update` had **no** session-level test), ICP invalid-intrinsics and non-finite-config tests. CI gate raised to 96 % |
+| `compute_from_gray` mutants | The blur-weight mutant is now caught. The five on line 106 (the `< 3` size guard) are **equivalent mutants** (the loops are empty for those sizes anyway) and are excluded in `.cargo/mutants.toml` with the reason |
+| Mutation in CI | New `mutation` job on pull requests: `cargo mutants --in-diff` on the changed `src` lines only |
+
+### Still open (honest)
+
+* **Whole-crate mutation score** is still unknown (3266 mutants, about 3.5 h). The CI job only covers changed lines.
+* **Remaining uncovered lines (131)** are mostly numerical early returns (`try_svd(...)?`, `try_inverse()?`) and
+  defensive guards that valid public input cannot reach; `icp.rs` 93 %, `pnp.rs` 94.8 %, `session.rs` 92.8 %.
+  100 % is not realistic without fault injection.
+* **`#[allow(clippy::too_many_arguments)]`** remains (11 `allow(clippy` in `src`). One is the public
+  `refine_edge_icp_with_config`, which cannot change without a breaking release; the private ones were not refactored.
+* **Android/Kotlin tests and device CI** are still absent.
+* The new `mutation` CI job and the 1.88 `msrv` job have not run on GitHub yet.
+* All of this is uncommitted in the working tree.
