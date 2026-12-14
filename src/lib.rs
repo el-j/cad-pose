@@ -19,6 +19,7 @@
 //! a persistent identity or decoded payload.
 
 pub mod camera;
+mod contour;
 pub mod depth_icp;
 pub mod distance_transform;
 pub mod edge_model;
@@ -35,6 +36,7 @@ mod session_geometry;
 pub mod vio;
 
 pub use camera::{PinholeIntrinsics, Pose6D};
+pub use contour::{ContourConfig, ContourModel};
 pub use depth_icp::{
     AlignmentQuality, DepthIcpConfig, DepthIcpResult, PointModel, SurfacePoint, refine_depth_icp,
 };

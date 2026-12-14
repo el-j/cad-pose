@@ -63,10 +63,10 @@ exclude_re = [
 
   # --- edge_model.rs -------------------------------------------------------------------------
   # Equivalent: `u <= v` only differs from `u < v` when u == v, where (u, v) == (v, u).
-  '^src/edge_model\.rs:163:36: replace < with <= in ',
+  '^src/edge_model\.rs:155:28: replace < with <= in collect_edge_records',
   # Equivalent: with no kept segment the sampling loop is empty; with max_points == 0 the budget
   # check breaks before the first push. Both return an empty model either way.
-  '^src/edge_model\.rs:209:37: replace \|\| with && in ',
+  '^src/edge_model\.rs:207:28: replace \|\| with && in sample_segments',
 
   # --- object_detection.rs -------------------------------------------------------------------
   # Equivalent: with zero inliers the count ratio is 0, every other ratio is clamped to [0, 1]
