@@ -11,6 +11,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `PointModel`, deterministic triangle/sub-mesh surface sampling, robust `refine_depth_icp`,
   and `AlignmentQuality` for CAD-to-depth point-cloud pose registration.
 - `cad_depth_alignment` example and a Criterion benchmark for synthetic depth-to-CAD alignment.
+- `ContourModel` and `ContourConfig`: interior-edge samples (under a point budget, spread evenly
+  over the whole mesh) from which the outline for a viewpoint is selected, and
+  `refine_edge_icp_with_contour`, which tracks creases and outline together. With an empty
+  contour the result is bit-identical to `refine_edge_icp_with_config`.
+- `ArticulatedModel`, `ArticulatedPart`, `Joint`, `JointKind`, `Mount` with forward kinematics
+  (`part_poses`, `merged`) and accessors (`parts`, `joints`, `root`, `joint_count`).
+- `refine_articulated` and `ArticulatedSolution`: root pose and one angle per joint solved
+  together, with angle clamping and `at_limit` flags.
+- `refine_articulated_with_mounts` and `MountObservation`: observed mount points as weighted
+  reprojection residuals (the weight is unitless; tens are typical).
+- `docs/ARTICULATED.md` guide and the `articulated_arm` example (run in CI by
+  `tests/articulated_example.rs`).
+
+### Changed
+
+- CI `mutation` job: tests the mutants of the changed lines only, with a timeout derived from the
+  unmutated suite (`--timeout-multiplier 3 --minimum-test-timeout 120`), and fails on missed
+  mutants (timeouts alone pass). Whole-crate and whole-branch results are in
+  `docs/MUTATION_RESULTS.md`.
+- Minimum supported Rust version is unchanged (1.88).
+
+### Behaviour notes
+
+- The articulated angle columns of edge points use central finite differences, so they are noisy
+  for points that only slide along their own edge; root tilt is weakly determined by edges
+  alone; mounts weigh about 4x more at the coarse pyramid level (costs and guards are evaluated
+  at the fine level, so the result is never worse than the start); outlines use stored
+  face-normal winding with no occlusion test. See "Known limits" in `docs/ARTICULATED.md`.
+- Mutation hardening found one bug: `FitQuality::score` returned NaN for a NaN
+  `min_inlier_fraction`; it now returns `0.0`.
 
 ## [0.3.2] - 2026-12-13
 

@@ -75,3 +75,8 @@ pub use session::{
     TrackingState,
 };
 pub use vio::{ImuAttitudeTracker, ImuSample, VioConfig, VioUpdate, VisualInertialTracker};
+
+/// Makes `cargo test` compile and run the code blocks of the articulated-model guide.
+#[cfg(doctest)]
+#[doc = include_str!("../docs/ARTICULATED.md")]
+struct ArticulatedGuide;

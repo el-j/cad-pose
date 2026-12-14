@@ -62,6 +62,14 @@ fn main() -> Result<(), cad_pose::PoseError> {
 }
 ```
 
+## Articulated objects
+
+Objects made of rigid parts joined by fixed or revolute joints (doors, arms, lids) are tracked as
+one model: `refine_articulated` solves the root pose and every joint angle together, and
+`refine_articulated_with_mounts` adds observed mount points. Outline (silhouette) points
+complement crease edges through `ContourModel`. See [the articulated guide](docs/ARTICULATED.md)
+and `cargo run --release --example articulated_arm`.
+
 ## Runnable source examples
 
 The published crate includes complete, executable examples:

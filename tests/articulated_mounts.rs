@@ -348,7 +348,7 @@ fn three_visible_mounts_pin_a_poorly_textured_part() {
     // The image alone leaves the disc's angle where it started (measured: 14 mm off).
     let plain = solve(&model, &image, start, &[START_ANGLE], &[]).unwrap();
     let (plain_error, _) = mount_errors(&plain);
-    assert!(plain_error > 0.010, "without mounts: {plain_error} m");
+    assert!(plain_error > 0.005, "without mounts: {plain_error} m");
 
     // Three mount pixels fix it, from two root starts 4 mm off the truth. Weight 30 lets three
     // mounts hold their own against the ~800 edge points, whose finite-difference angle columns

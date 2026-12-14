@@ -163,7 +163,7 @@ exclude_re = [
   '^src/icp\.rs:688:24: replace < with (==|<=) in run_level',
   # Same residual in the articulated solver: an exactly 1e-5 step is never produced. (The `==`
   # variant there is caught, because it never stops early.)
-  '^src/articulated/solve\.rs:875:28: replace < with <= in ',
+  '^src/articulated/solve\.rs:879:28: replace < with <= in ',
   # Equivalent while OUTLINE_WEIGHT == 1.0: every per-point scale yielded by
   # PointSource::facing is exactly 1.0 (the literal for edge points, OUTLINE_WEIGHT for outline
   # points), and x / 1.0 == x * 1.0 bit for bit in f32. Delete these two entries if

@@ -202,8 +202,12 @@ pub fn refine_articulated(
 /// much as one pixel of edge distance well inside the robust loss's scale. Observations may
 /// repeat (two equal observations act as one of twice the weight).
 ///
-/// A few mounts compete with hundreds of edge points, so a weight well above `1.0` is usually
-/// needed for them to decide an angle the image leaves open. For example, for a disc turning
+/// The weight is unitless: it says how many in-scale edge points one observation counts as. A
+/// few mounts compete with hundreds of edge points, so tens are typical and a weight of `1.0`
+/// is usually far too weak to decide an angle the image leaves open. The cost grows
+/// linearly with the weight; one so large that it overflows to infinity (around `1e38` in the
+/// test fixture) leaves nothing to improve, so the start is returned unchanged, with infinite
+/// costs and no error. For example, for a disc turning
 /// about its own axis, whose rim points only slide along the rim (their finite-difference angle
 /// columns are noise), three mounts at weight `1.0` stop about halfway; at weight `30` they fix
 /// the disc to a fraction of a millimetre (see `tests/articulated_mounts.rs`).
@@ -293,7 +297,7 @@ pub fn refine_articulated(
 ///     )
 /// };
 /// // The hinge has one mount, so index 1 does not exist.
-/// let wrong = MountObservation { joint_id: 3, mount_index: 1, pixel: [40.0, 30.0], weight: 1.0 };
+/// let wrong = MountObservation { joint_id: 3, mount_index: 1, pixel: [40.0, 30.0], weight: 30.0 };
 /// assert_eq!(
 ///     solve(&[wrong], &mut workspace),
 ///     Err(PoseError::InvalidJoint { reason: "observation mount index is out of range" })

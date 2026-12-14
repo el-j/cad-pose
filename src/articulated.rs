@@ -106,11 +106,19 @@ pub struct Mount {
 /// `0.5 · weight · (Δu² + Δv²)`, next to the robust cost of the edge points (whose residuals are
 /// in pixels too). A weight of `0.0` makes the observation have no effect at all.
 ///
+/// The weight is unitless: it says how many in-scale edge points one observation counts as. A
+/// few mounts compete with hundreds of edge points, so tens are typical and a weight of `1.0`
+/// is usually far too weak to decide anything the image leaves open. The cost
+/// grows linearly with the weight; one so large that it overflows to infinity (around `1e38`
+/// here) leaves nothing to improve, so the start is returned unchanged, with infinite costs
+/// and no error.
+///
 /// ```
 /// use cad_pose::MountObservation;
 ///
-/// // Mount 0 of joint 4 was detected at pixel (412.5, 230.0).
-/// let seen = MountObservation { joint_id: 4, mount_index: 0, pixel: [412.5, 230.0], weight: 1.0 };
+/// // Mount 0 of joint 4 was detected at pixel (412.5, 230.0); weight 30 makes it count as
+/// // about thirty edge points.
+/// let seen = MountObservation { joint_id: 4, mount_index: 0, pixel: [412.5, 230.0], weight: 30.0 };
 /// assert_eq!(seen.pixel, [412.5, 230.0]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,7 +131,8 @@ pub struct MountObservation {
     /// Observed image position `[u, v]` of the mount's child point, in pixels of the full-size
     /// image (finite, at most `1e15` in magnitude).
     pub pixel: [f32; 2],
-    /// Weight of the observation (finite, not negative).
+    /// Unitless weight of the observation (finite, not negative): how many in-scale edge points
+    /// it counts as. Tens are typical; `1.0` is usually far too weak. `0.0` drops it.
     pub weight: f32,
 }
 
