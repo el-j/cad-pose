@@ -303,6 +303,52 @@ A step edge with model points at exactly known distances. It checks:
 - `detect_corners_grid` equals a direct structure-tensor reference on smooth and checkerboard
   images (ties), with budgets, score floors and occupied cells, including border points.
 
+## Later round: outline-aware Edge-ICP
+
+`refine_edge_icp_with_contour` adds the outline points of a `ContourModel` to the Edge-ICP point
+set. The solver body moved from `refine_edge_icp_with_config` into the private
+`refine_with_source`, and `run_level`, `measure_level_stats` and `eval_robust_cost` now take a
+`PointSource` instead of an `EdgeModel`. So the nine `icp.rs` anchors above were moved to their
+new lines (165→288, 173→296, 182→305, 214→337, 218→341, 245→368, 337→457, 371→492, 375→496),
+and the six in `refine_edge_icp_with_config` now name `refine_with_source`. Their reasons still
+hold: the outline points go through the same code. The anchors were checked by diffing
+`cargo mutants --list -f src/icp.rs` with and without `--no-config`. Exactly the 16 mutants
+excluded before and the 2 new ones below drop out.
+
+`cargo mutants --all-features --in-diff` on the changes to `src/icp.rs` and `src/contour.rs`
+since `b7622a6` (`contour.rs` did not change) gave 23 mutants: 13 caught, 2 missed, 8 unviable,
+0 timeouts. The two missed mutants are equivalent and are now excluded:
+
+- `icp.rs:469:17` and `icp.rs:653:63`: `* scale` → `/ scale` on the per-point weight and cost.
+  Every scale is exactly `1.0` (edge points use the literal, outline points `OUTLINE_WEIGHT`,
+  which is `1.0`), and `x / 1.0 == x * 1.0` bit for bit. These two entries must be deleted if
+  `OUTLINE_WEIGHT` changes. The `+` variants on the same lines are caught.
+
+The re-run with the updated config gave 21 mutants: 13 caught, 8 unviable, 0 missed.
+
+Tests added:
+
+- `src/icp.rs` (unit):
+  - `PointSource::facing` yields the facing edge points, then the outline points, in order and
+    with their exact scales. Both of an edge's normals facing away excludes it; a contour point
+    with both faces towards the camera, neither, or seen edge-on is not on the outline.
+  - `PointSource::is_empty` over every combination of empty and non-empty models.
+- `tests/outline_icp.rs` (new), on a rendered rounded box whose only crease is a straight
+  ridge:
+  - From six starts (6 mm along the ridge, 0.05 rad about six axes), the outline gets to
+    within 2 mm and 0.02 rad. The ridge alone stays more than 2 mm off, and further off than
+    with the outline.
+  - A part without creases is tracked by its outline alone.
+  - With an empty contour the result is bit-identical to `refine_edge_icp_with_config` (three
+    configurations, six starts, and the error path).
+  - `inliers` counts the outline points exactly.
+  - The cost never rises on a noisy image.
+  - Input errors are kept.
+
+The plain solver's output was also compared bit for bit with `b7622a6` once, outside the test
+suite: 72 runs (clean and noisy images, three configurations, twelve starts) gave identical
+bits for every field.
+
 ## Honest limits
 
 - The `quad.rs` "after" counts come from a run that used only the quad-related test targets:

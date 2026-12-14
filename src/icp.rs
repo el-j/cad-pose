@@ -1,8 +1,9 @@
 //! Real-time Huber-weighted SE(3) Edge-ICP pose refinement against live grayscale frames.
 
 use crate::camera::{PinholeIntrinsics, Pose6D};
+use crate::contour::ContourModel;
 use crate::distance_transform::{DistanceFieldWorkspace, downsample_2x};
-use crate::edge_model::EdgeModel;
+use crate::edge_model::{EdgeModel, EdgePoint};
 use crate::error::PoseError;
 use nalgebra::{Matrix6, Vector6};
 
@@ -135,10 +136,132 @@ pub fn refine_edge_icp_with_config(
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
 ) -> Result<RefinedPose, PoseError> {
+    refine_with_source(
+        PointSource::Edges(model),
+        gray_image,
+        width,
+        height,
+        intrinsics,
+        initial_pose,
+        config,
+        workspace,
+    )
+}
+
+/// Scale of the robust weight and robust cost of an outline point from a [`ContourModel`],
+/// relative to a crease or boundary point of the [`EdgeModel`] (which has scale `1.0`).
+///
+/// An outline point is matched exactly like an edge point (same distance field, same Cauchy or
+/// Huber weight, same orientation weight); this constant only sets how much it counts. At `1.0`
+/// every visible point, crease or outline, counts the same.
+pub const OUTLINE_WEIGHT: f32 = 1.0;
+
+/// Refines an initial 6DoF pose like [`refine_edge_icp_with_config`], matching the outline of a
+/// smooth part as well as its creases.
+///
+/// In every iteration the matched points are the [`EdgeModel`] points that face the camera plus
+/// the [`ContourModel::silhouette_points`] for the current camera position, so the outline of a
+/// rounded part (which runs along smooth edges the `EdgeModel` does not keep) pulls on the pose.
+/// Outline points use the same robust weights as edge points, scaled by [`OUTLINE_WEIGHT`]. The
+/// robust costs in [`RefinedPose`] and its inlier statistics are taken over the same point set.
+///
+/// An interior crease edge is sampled by both models, so while it lies on the outline it is
+/// matched twice. With an empty `contour` the result is exactly that of
+/// [`refine_edge_icp_with_config`].
+///
+/// # Errors
+///
+/// As [`refine_edge_icp_with_config`], except that [`PoseError::EmptyEdgeModel`] is returned only
+/// when `model` and `contour` are both empty: a part without creases can be tracked by its outline
+/// alone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors refine_edge_icp_with_config, whose public 0.x signature is kept stable"
+)]
+pub fn refine_edge_icp_with_contour(
+    model: &EdgeModel,
+    contour: &ContourModel,
+    gray_image: &[u8],
+    width: usize,
+    height: usize,
+    intrinsics: &PinholeIntrinsics,
+    initial_pose: Pose6D,
+    config: &IcpConfig,
+    workspace: &mut AlignerWorkspace,
+) -> Result<RefinedPose, PoseError> {
+    refine_with_source(
+        PointSource::EdgesAndContour(model, contour),
+        gray_image,
+        width,
+        height,
+        intrinsics,
+        initial_pose,
+        config,
+        workspace,
+    )
+}
+
+/// The 3D points the solver matches against the image.
+#[derive(Clone, Copy)]
+enum PointSource<'a> {
+    /// Crease and boundary points only (the plain solver).
+    Edges(&'a EdgeModel),
+    /// Crease and boundary points plus the view-dependent outline of a [`ContourModel`].
+    EdgesAndContour(&'a EdgeModel, &'a ContourModel),
+}
+
+impl<'a> PointSource<'a> {
+    /// `true` when there is no point to match at all.
+    fn is_empty(self) -> bool {
+        match self {
+            Self::Edges(model) => model.is_empty(),
+            Self::EdgesAndContour(model, contour) => model.is_empty() && contour.is_empty(),
+        }
+    }
+
+    /// The points to match seen from `camera_origin_obj`, each with its weight scale: the edge
+    /// points that face the camera (scale `1.0`) in model order, then the outline points (scale
+    /// [`OUTLINE_WEIGHT`]) in contour order. Allocation-free.
+    fn facing(
+        self,
+        camera_origin_obj: [f32; 3],
+    ) -> impl Iterator<Item = (&'a EdgePoint, f32)> + 'a {
+        let (model, contour) = match self {
+            Self::Edges(model) => (model, None),
+            Self::EdgesAndContour(model, contour) => (model, Some(contour)),
+        };
+        let edges = model
+            .points
+            .iter()
+            .filter(move |pt| pt.is_facing_camera(camera_origin_obj))
+            .map(|pt| (pt, 1.0));
+        let outline = contour
+            .into_iter()
+            .flat_map(move |contour| contour.silhouette_points(camera_origin_obj))
+            .map(|pt| (pt, OUTLINE_WEIGHT));
+        edges.chain(outline)
+    }
+}
+
+/// Shared body of the Edge-ICP entry points; validates the inputs, then runs the pyramid.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal mirror of the public entry points' parameter lists"
+)]
+fn refine_with_source(
+    source: PointSource<'_>,
+    gray_image: &[u8],
+    width: usize,
+    height: usize,
+    intrinsics: &PinholeIntrinsics,
+    initial_pose: Pose6D,
+    config: &IcpConfig,
+    workspace: &mut AlignerWorkspace,
+) -> Result<RefinedPose, PoseError> {
     if !intrinsics.is_valid() {
         return Err(PoseError::InvalidIntrinsics);
     }
-    if model.is_empty() {
+    if source.is_empty() {
         return Err(PoseError::EmptyEdgeModel);
     }
     let expected = width.saturating_mul(height);
@@ -173,7 +296,7 @@ pub fn refine_edge_icp_with_config(
         if coarse_edges > 0 {
             let coarse_k = intrinsics.scaled(hw as u32, hh as u32);
             let _ = run_level(
-                model,
+                source,
                 &workspace.coarse_dt,
                 &coarse_k,
                 &mut pose,
@@ -198,7 +321,7 @@ pub fn refine_edge_icp_with_config(
     }
 
     let initial_robust_cost = eval_robust_cost(
-        model,
+        source,
         &workspace.fine_dt,
         intrinsics,
         &initial_pose,
@@ -207,7 +330,7 @@ pub fn refine_edge_icp_with_config(
         true,
     );
     let coarse_robust_cost = eval_robust_cost(
-        model,
+        source,
         &workspace.fine_dt,
         intrinsics,
         &pose,
@@ -220,7 +343,7 @@ pub fn refine_edge_icp_with_config(
     }
 
     let mut stats = run_level(
-        model,
+        source,
         &workspace.fine_dt,
         intrinsics,
         &mut pose,
@@ -234,7 +357,7 @@ pub fn refine_edge_icp_with_config(
     )?;
 
     let mut final_robust_cost = eval_robust_cost(
-        model,
+        source,
         &workspace.fine_dt,
         intrinsics,
         &pose,
@@ -245,7 +368,7 @@ pub fn refine_edge_icp_with_config(
     if final_robust_cost > initial_robust_cost {
         pose = initial_pose;
         stats = measure_level_stats(
-            model,
+            source,
             &workspace.fine_dt,
             intrinsics,
             &pose,
@@ -283,7 +406,7 @@ struct LevelParams {
 }
 
 fn run_level(
-    model: &EdgeModel,
+    source: PointSource<'_>,
     dt: &DistanceFieldWorkspace,
     intrinsics: &PinholeIntrinsics,
     pose: &mut Pose6D,
@@ -304,7 +427,7 @@ fn run_level(
         let mut total_visible = 0usize;
         let mut inliers = 0usize;
         let cur_cost = eval_robust_cost(
-            model,
+            source,
             dt,
             intrinsics,
             pose,
@@ -313,10 +436,7 @@ fn run_level(
             use_cauchy,
         );
 
-        for pt in &model.points {
-            if !pt.is_facing_camera(cam_obj) {
-                continue;
-            }
+        for (pt, scale) in source.facing(cam_obj) {
             let pc = pose.transform_point(pt.pos);
             if pc[2] <= 0.02 {
                 continue;
@@ -345,7 +465,8 @@ fn run_level(
             };
             let tangent = projected_tangent(&j_u, &j_v, dir_c);
             let w = robust_weight(dist, huber_delta, use_cauchy)
-                * orientation_weight([du, dv], g_norm, tangent);
+                * orientation_weight([du, dv], g_norm, tangent)
+                * scale;
 
             // Chain rule: J_d = du * J_u + dv * J_v (1x6).
             let j = j_u * du + j_v * dv;
@@ -378,7 +499,7 @@ fn run_level(
 
         let candidate = pose.apply_left_twist(&step);
         let cand_cost = eval_robust_cost(
-            model,
+            source,
             dt,
             intrinsics,
             &candidate,
@@ -396,7 +517,7 @@ fn run_level(
 
     // Always describe the pose actually returned, also when this level was given no iterations.
     Ok(measure_level_stats(
-        model,
+        source,
         dt,
         intrinsics,
         pose,
@@ -405,7 +526,7 @@ fn run_level(
 }
 
 fn measure_level_stats(
-    model: &EdgeModel,
+    source: PointSource<'_>,
     dt: &DistanceFieldWorkspace,
     intrinsics: &PinholeIntrinsics,
     pose: &Pose6D,
@@ -415,10 +536,7 @@ fn measure_level_stats(
     let mut total_visible = 0usize;
     let mut inliers = 0usize;
     let mut sum_res = 0.0_f32;
-    for point in &model.points {
-        if !point.is_facing_camera(cam_obj) {
-            continue;
-        }
+    for (point, _) in source.facing(cam_obj) {
         let pc = pose.transform_point(point.pos);
         if pc[2] <= 0.02 {
             continue;
@@ -510,7 +628,7 @@ fn robust_cost(r: f32, delta: f32, use_cauchy: bool) -> f32 {
 }
 
 fn eval_robust_cost(
-    model: &EdgeModel,
+    source: PointSource<'_>,
     dt: &DistanceFieldWorkspace,
     intrinsics: &PinholeIntrinsics,
     pose: &Pose6D,
@@ -520,10 +638,7 @@ fn eval_robust_cost(
 ) -> f32 {
     let cam_obj = pose.camera_origin_in_object();
     let mut cost = 0.0_f32;
-    for pt in &model.points {
-        if !pt.is_facing_camera(cam_obj) {
-            continue;
-        }
+    for (pt, scale) in source.facing(cam_obj) {
         let pc = pose.transform_point(pt.pos);
         if pc[2] <= 0.02 {
             continue;
@@ -535,7 +650,7 @@ fn eval_robust_cost(
             continue;
         };
         let clamped = dist.min(max_residual);
-        cost += robust_cost(clamped, huber_delta, use_cauchy);
+        cost += robust_cost(clamped, huber_delta, use_cauchy) * scale;
     }
     cost
 }
@@ -556,6 +671,79 @@ mod tests {
         }
     }
     use crate::{EdgeConfig, EdgePoint};
+
+    fn point(pos: [f32; 3], normal_a: [f32; 3], normal_b: Option<[f32; 3]>, tag: u32) -> EdgePoint {
+        EdgePoint {
+            pos,
+            dir: [1.0, 0.0, 0.0],
+            normal_a,
+            normal_b,
+            tag,
+        }
+    }
+
+    #[test]
+    fn point_source_yields_facing_edges_then_the_outline_with_their_scales() {
+        // Camera on +Z. Edge 0 faces it, edge 1 does not (both normals point away).
+        let edges = EdgeModel {
+            points: vec![
+                point([0.0; 3], [0.0, 0.0, 1.0], None, 0),
+                point([0.0; 3], [0.0, 0.0, -1.0], Some([1.0, 0.0, -0.5]), 1),
+                point([0.0; 3], [0.0, 0.0, -1.0], Some([0.0, 0.0, 1.0]), 2),
+            ],
+        };
+        // Contour: 10 is an outline point, 11 has both faces towards the camera, 12 none.
+        let contour = ContourModel {
+            points: vec![
+                point([0.0; 3], [0.0, 0.0, 1.0], Some([0.0, 0.0, -1.0]), 10),
+                point([0.0; 3], [0.0, 0.0, 1.0], Some([0.0, 0.6, 0.8]), 11),
+                point([0.0; 3], [0.0, 0.0, -1.0], Some([0.0, -0.6, -0.8]), 12),
+                point([0.0; 3], [1.0, 0.0, 0.0], Some([-1.0, 0.0, 0.0]), 13),
+            ],
+        };
+        let camera = [0.0, 0.0, 2.0];
+        let tags = |source: PointSource<'_>| -> Vec<(u32, f32)> {
+            source
+                .facing(camera)
+                .map(|(pt, scale)| (pt.tag, scale))
+                .collect()
+        };
+        assert_eq!(tags(PointSource::Edges(&edges)), [(0, 1.0), (2, 1.0)]);
+        assert_eq!(
+            tags(PointSource::EdgesAndContour(&edges, &contour)),
+            [(0, 1.0), (2, 1.0), (10, OUTLINE_WEIGHT)]
+        );
+        let empty = ContourModel::default();
+        assert_eq!(
+            tags(PointSource::EdgesAndContour(&edges, &empty)),
+            [(0, 1.0), (2, 1.0)]
+        );
+        assert_eq!(
+            tags(PointSource::EdgesAndContour(
+                &EdgeModel::default(),
+                &contour
+            )),
+            [(10, OUTLINE_WEIGHT)]
+        );
+    }
+
+    #[test]
+    fn point_source_is_empty_only_without_any_point() {
+        let edges = EdgeModel {
+            points: vec![point([0.0; 3], [0.0, 0.0, 1.0], None, 0)],
+        };
+        let contour = ContourModel {
+            points: vec![point([0.0; 3], [0.0, 0.0, 1.0], Some([0.0, 0.0, -1.0]), 0)],
+        };
+        let none_e = EdgeModel::default();
+        let none_c = ContourModel::default();
+        assert!(PointSource::Edges(&none_e).is_empty());
+        assert!(!PointSource::Edges(&edges).is_empty());
+        assert!(PointSource::EdgesAndContour(&none_e, &none_c).is_empty());
+        assert!(!PointSource::EdgesAndContour(&edges, &none_c).is_empty());
+        assert!(!PointSource::EdgesAndContour(&none_e, &contour).is_empty());
+        assert!(!PointSource::EdgesAndContour(&edges, &contour).is_empty());
+    }
 
     #[test]
     fn gradient_length_and_projected_tangent_are_exact() {
@@ -625,9 +813,16 @@ mod tests {
             nalgebra::UnitQuaternion::identity(),
             nalgebra::Vector3::new(0.0, 0.0, 0.5),
         );
-        let stats = run_level(&model, &workspace, &camera, &mut pose, level(0, true))
-            .expect("zero iterations still reports statistics");
-        let measured = measure_level_stats(&model, &workspace, &camera, &pose, 40.0);
+        let stats = run_level(
+            PointSource::Edges(&model),
+            &workspace,
+            &camera,
+            &mut pose,
+            level(0, true),
+        )
+        .expect("zero iterations still reports statistics");
+        let measured =
+            measure_level_stats(PointSource::Edges(&model), &workspace, &camera, &pose, 40.0);
         assert_eq!(stats.inliers, measured.inliers);
         assert_eq!(stats.inlier_ratio, measured.inlier_ratio);
         assert_eq!(stats.mean_residual_px, measured.mean_residual_px);
@@ -649,7 +844,13 @@ mod tests {
         let camera = PinholeIntrinsics::new(500.0, 500.0, 32.0, 24.0, 64, 48);
         let mut pose = Pose6D::identity();
         assert!(matches!(
-            run_level(&model, &workspace, &camera, &mut pose, level(1, false)),
+            run_level(
+                PointSource::Edges(&model),
+                &workspace,
+                &camera,
+                &mut pose,
+                level(1, false)
+            ),
             Err(PoseError::NoVisibleEdges)
         ));
     }

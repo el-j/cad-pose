@@ -127,39 +127,45 @@ exclude_re = [
   # --- icp.rs --------------------------------------------------------------------------------
   # Equivalent: with coarse_iterations == 0 the coarse run_level does no iteration and its
   # statistics are discarded, so running it (`>= 0`) changes nothing.
-  '^src/icp\.rs:165:33: replace > with >= in refine_edge_icp_with_config',
+  '^src/icp\.rs:288:33: replace > with >= in refine_with_source',
   # Equivalent: with no coarse edge every distance is "infinite" (beyond max_residual), so the
   # coarse level finds no inlier and never moves the pose; its result is discarded.
-  '^src/icp\.rs:173:25: replace > with >= in refine_edge_icp_with_config',
+  '^src/icp\.rs:296:25: replace > with >= in refine_with_source',
   # Accepted residual (tuning constant): the coarse-level Huber scale `0.75 * huber_delta`. All
   # points share one robust weight in every constructible fixture, and the damped normal
   # equations are (almost) invariant to a common weight, so no exact-value test separates it.
-  '^src/icp\.rs:182:49: replace \* with (\+|/) in refine_edge_icp_with_config',
+  '^src/icp\.rs:305:49: replace \* with (\+|/) in refine_with_source',
   # Accepted residual (tuning constant): the Cauchy scale `0.6 * huber_delta` of the cost that
   # judges the coarse pose. A wrong scale only changes the keep-or-revert decision when the coarse
   # pose is better under one scale and worse under the other, which no constructible step-edge
   # fixture produces (the coarse pass either does not move or lands within 0.5 px of the edge).
-  '^src/icp\.rs:214:24: replace \* with (\+|/) in refine_edge_icp_with_config',
+  '^src/icp\.rs:337:24: replace \* with (\+|/) in refine_with_source',
   # Accepted residual: `coarse cost > initial cost` vs `>=` / `==` only differs on an exact f32
   # tie between two robust costs with a moved pose, or (for `==`) when the coarse pass makes the
   # fine cost worse; the final `final > initial` guard then restores the initial pose anyway.
-  '^src/icp\.rs:218:27: replace > with (==|>=) in refine_edge_icp_with_config',
+  '^src/icp\.rs:341:27: replace > with (==|>=) in refine_with_source',
   # Accepted residual: the fine level accepts only steps that do not increase this same cost,
   # so `final > initial` cannot hold; `>=` / `==` differ only on an exact cost tie with a moved
   # pose (a safety net kept for future changes, not reachable by a constructible fixture).
-  '^src/icp\.rs:245:26: replace > with (==|>=) in refine_edge_icp_with_config',
+  '^src/icp\.rs:368:26: replace > with (==|>=) in refine_with_source',
   # Accepted residual: `g_norm < 1e-4` on a distance-field gradient. A gradient below 1e-4 but
   # not exactly 0 contributes a negligible row either way; the exact value is never produced.
-  '^src/icp\.rs:337:23: replace < with (==|<=) in run_level',
+  '^src/icp\.rs:457:23: replace < with (==|<=) in run_level',
   # Unreachable by fixture (not proven equivalent): the `lambda *= 10` path after a failed
   # Cholesky factorization. The damped matrix is H (a sum of outer products, positive
   # semi-definite) plus a strictly positive diagonal, so it is positive definite in exact
   # arithmetic; an f32 failure would need rounding to cancel that diagonal, and no fixture we
   # could construct does that.
-  '^src/icp\.rs:371:20: replace \*= with (\+=|/=) in run_level',
+  '^src/icp\.rs:492:20: replace \*= with (\+=|/=) in run_level',
   # Accepted residual: the `step.norm() < 1e-5` early exit. Continuing with steps below 1e-5
   # changes the pose by less than any test tolerance; an exactly 1e-5 step is never produced.
-  '^src/icp\.rs:375:24: replace < with (==|<=) in run_level',
+  '^src/icp\.rs:496:24: replace < with (==|<=) in run_level',
+  # Equivalent while OUTLINE_WEIGHT == 1.0: every per-point scale yielded by
+  # PointSource::facing is exactly 1.0 (the literal for edge points, OUTLINE_WEIGHT for outline
+  # points), and x / 1.0 == x * 1.0 bit for bit in f32. Delete these two entries if
+  # OUTLINE_WEIGHT ever changes; the `+` variants on the same lines are caught.
+  '^src/icp\.rs:469:17: replace \* with / in run_level',
+  '^src/icp\.rs:653:63: replace \* with / in eval_robust_cost',
 
   # --- session.rs ----------------------------------------------------------------------------
   # Equivalent: a frame only reports Tracking after a valid-intrinsics update (so the intrinsics

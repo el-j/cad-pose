@@ -46,6 +46,7 @@ pub use error::PoseError;
 pub use filter::PoseSmoother;
 pub use icp::{
     AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp, refine_edge_icp_with_config,
+    refine_edge_icp_with_contour,
 };
 pub use object_detection::{
     DetectedKeypoint, FitQuality, MarkerlessAcceptance, MarkerlessConfig, MarkerlessSolution,
