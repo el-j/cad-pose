@@ -146,10 +146,13 @@ impl FitQuality {
     /// Normalized `0.0..=1.0` acceptance score for the given policy.
     ///
     /// The score is the geometric mean of inlier-count/fraction, reprojection, and depth margins,
-    /// so one failed dimension cannot be hidden by excellent values in the others.
+    /// so one failed dimension cannot be hidden by excellent values in the others. A NaN
+    /// `min_inlier_fraction` (which [`MarkerlessAcceptance::accepts`] treats as "accept nothing")
+    /// scores `0.0` rather than NaN.
     #[must_use]
     pub fn score(&self, acceptance: MarkerlessAcceptance) -> f32 {
         if !self.inliers_above_zero()
+            || acceptance.min_inlier_fraction.is_nan()
             || !self.inlier_fraction.is_finite()
             || !self.rmse_px.is_finite()
             || !self.max_reprojection_px.is_finite()

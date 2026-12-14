@@ -27,6 +27,27 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn score_stays_in_the_unit_interval_for_a_nan_inlier_fraction_floor() {
+    // `accepts` rejects every fit when the fraction floor is NaN (the comparison is false), so the
+    // score must agree and be 0.0, never NaN: a NaN score silently fails every `>=` threshold a
+    // caller writes, but also every `<` one.
+    let policy = MarkerlessAcceptance {
+        min_inlier_fraction: f32::NAN,
+        ..MarkerlessAcceptance::default()
+    };
+    for quality in [
+        perfect(),
+        FitQuality {
+            inliers: 0,
+            ..perfect()
+        },
+    ] {
+        assert!(!policy.accepts(&quality));
+        assert_eq!(quality.score(policy), 0.0, "{quality:?}");
+    }
+}
+
+#[test]
 fn score_is_one_for_a_saturated_fit_and_zero_for_unusable_ones() {
     let policy = MarkerlessAcceptance::default();
     assert!(near(perfect().score(policy), 1.0));

@@ -348,6 +348,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn plane_detection_boundaries_are_exact() {
+        // Ten points 0.1 apart along a line, wiggling by 1e-7: every sampled triple spans a
+        // cross product far below 1e-5, so no plane hypothesis is ever formed.
+        let line: Vec<[f32; 3]> = (0..10)
+            .map(|i| [i as f32 * 0.1, if i % 2 == 0 { 0.0 } else { 1.0e-7 }, 0.0])
+            .collect();
+        assert!(detect_planes_ransac(&line, Vector3::y(), Vector3::new(0.0, 1.0, 0.0)).is_empty());
+
+        // Exactly six coplanar points (plus two far off the plane) are enough evidence.
+        let mut six: Vec<[f32; 3]> = plane_points(|x, z| [x, 0.0, z])[..6].to_vec();
+        six.push([0.05, 0.5, 0.05]);
+        six.push([0.25, -0.7, 0.15]);
+        let found = detect_planes_ransac(&six, Vector3::y(), Vector3::new(0.1, 1.0, 0.1));
+        assert_eq!(found.len(), 1);
+        assert!(
+            (found[0].normal[1] - 1.0).abs() < 1e-6,
+            "{:?}",
+            found[0].normal
+        );
+
+        // Two planes with eight scattered points each (no three of them collinear, so a mixed
+        // hypothesis gets 3 inliers) tie on inlier count; the first hypothesis that reached the
+        // count is kept and a later equal one does not replace it.
+        let scatter = [
+            (0.0, 0.0),
+            (1.0, 0.3),
+            (2.2, 1.1),
+            (0.4, 2.0),
+            (3.0, 2.6),
+            (1.7, 3.4),
+            (2.9, 0.7),
+            (0.9, 1.3),
+        ];
+        let mut two: Vec<[f32; 3]> = scatter.iter().map(|&(a, b)| [a, 0.0, b]).collect();
+        two.extend(scatter.iter().map(|&(a, b)| [10.0, a + 0.5, b]));
+        // With this order the fixed sampling sequence draws a pure x = 10 triple first and a
+        // pure y = 0 triple last.
+        two.swap(6, 8);
+        let first = detect_planes_ransac(&two, Vector3::y(), Vector3::new(5.0, 1.0, 1.0));
+        assert_eq!(first[0].normal, [-1.0, 0.0, 0.0]);
+
+        // The normal is turned toward the observer: for a plane below the origin seen from the
+        // origin it points up (+y), not toward `observer + center`.
+        let low = plane_points(|x, z| [x, -3.0, z]);
+        let seen_from_origin = detect_planes_ransac(&low, Vector3::y(), Vector3::zeros());
+        assert_eq!(seen_from_origin[0].normal, [0.0, 1.0, 0.0]);
+        // An observer exactly in the plane (dot product 0) leaves RANSAC's own sign alone; both
+        // signs are then equally valid, but the choice is deterministic.
+        let in_plane = detect_planes_ransac(&low, Vector3::y(), Vector3::new(9.0, -3.0, 9.0));
+        assert_eq!(in_plane[0].normal, [0.0, -1.0, 0.0]);
+
+        // |normal . up| = 0.75 exactly is "vertical" on both sides (the rules are `> 0.75` and
+        // `< -0.75`). The plane z = 1 has the exact normal (0, 0, +-1).
+        let wall = plane_points(|x, y| [x, y, 1.0]);
+        let up = Vector3::new(0.0, 0.661_437_8, 0.75);
+        for observer_z in [2.0, 0.0] {
+            let plane = detect_planes_ransac(&wall, up, Vector3::new(0.1, 0.1, observer_z));
+            assert_eq!(plane[0].normal[2], observer_z - 1.0);
+            assert_eq!(plane[0].plane_type, PlaneType::Vertical, "{observer_z}");
+        }
+    }
+
     fn plane_points<F>(point: F) -> Vec<[f32; 3]>
     where
         F: Fn(f32, f32) -> [f32; 3],

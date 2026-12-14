@@ -1,7 +1,10 @@
 # cargo-mutants configuration. See `make mutate` and the `mutation` CI job.
 #
-# Every exclusion below is an *equivalent* mutant: it changes how the solver searches, never what
-# it returns, so no test can observe it. Anything that changes a result is covered by a test.
+# Every exclusion below is either an *equivalent* mutant (no input can observe it; the reason is
+# given) or an *accepted residual*: an exact floating-point boundary on a tuning constant that no
+# constructible input lands on. Anything that changes a result is covered by a test. Patterns are
+# anchored on `file:line:col: mutation`, so when a line moves the mutant reappears as MISSED
+# instead of silently hiding a different one. See docs/MUTATION_RESULTS.md.
 exclude_re = [
   # `compute_from_gray` rejects images smaller than 3x3 on line 106. Without that guard (or with
   # `<=`/`==`/`&&` there) the blur and Sobel loops are empty for such sizes and the distance field
@@ -25,4 +28,59 @@ exclude_re = [
   # Sign of the DLT translation when the determinant is negative: the later "centroid in front of
   # the camera" test flips it back, so both signs yield the same pose.
   "delete - in init_dlt_pnp$",
+
+  # --- camera.rs -----------------------------------------------------------------------------
+  # Accepted residual: Newton stops when |derivative| < 1e-7. The derivative is a sum whose terms
+  # include 1.0, so it is a multiple of 2^-24 near zero and never equals 1e-7 exactly.
+  '^src/camera\.rs:144:37: replace < with <= in ',
+  # Accepted residual: the corrected radius would have to be exactly 0.0 after the eighth Newton
+  # step (only the `> 0.0` vs `>= 0.0` boundary differs); a step that lands exactly on zero is
+  # undone by the next one, and no input reaching it on the last step is known.
+  '^src/camera\.rs:149:45: replace > with >= in ',
+
+  # --- distance_transform.rs -----------------------------------------------------------------
+  # Equivalent: resizing a buffer to the length it already has is a no-op.
+  '^src/distance_transform\.rs:64:28: replace < with <= in ',
+  '^src/distance_transform\.rs:78:25: replace < with <= in ',
+  '^src/distance_transform\.rs:393:18: replace < with <= in downsample_2x',
+  # Equivalent: for w <= 4 (or h <= 4) the interior test `1.5 <= u < w - 2.5` is already empty,
+  # so the `w < 4 || h < 4` early return never changes the answer, whatever form it takes.
+  '^src/distance_transform\.rs:286:18: replace \|\| with && in ',
+  '^src/distance_transform\.rs:286:(14|23): replace < with (==|<=) in ',
+  # Equivalent: u, v >= 1.5 and edge centres at n + 0.5 make dx, dy multiples of 2^-22, and no
+  # such pair has a rounded hypot of exactly 1e-4 (checked exhaustively up to 600 * 2^-22), so
+  # `dist < 1e-4` and `dist <= 1e-4` agree on every input.
+  '^src/distance_transform\.rs:308:17: replace < with <= in ',
+  # Equivalent: `f` only ever holds 0, exact integer squares (< 5e11 for any image that fits in
+  # memory) or "infinite" values >= DT_INF = 1e12. Every variant of the `DT_INF * 0.5` cut-off
+  # classifies these the same, except that an "infinite" parabola may be admitted, and that one
+  # is dominated by every finite parabola inside the row (their intersection lies at |s| > 1e12 /
+  # (2 n)), so the envelope, distances and nearest-pixel indices are unchanged.
+  '^src/distance_transform\.rs:328:52: replace < with (>|<=) in dt_1d',
+  '^src/distance_transform\.rs:328:61: replace \* with (\+|/) in dt_1d',
+  '^src/distance_transform\.rs:342:25: replace \* with (\+|/) in dt_1d',
+
+  # --- edge_model.rs -------------------------------------------------------------------------
+  # Equivalent: `u <= v` only differs from `u < v` when u == v, where (u, v) == (v, u).
+  '^src/edge_model\.rs:163:36: replace < with <= in ',
+  # Equivalent: with no kept segment the sampling loop is empty; with max_points == 0 the budget
+  # check breaks before the first push. Both return an empty model either way.
+  '^src/edge_model\.rs:209:37: replace \|\| with && in ',
+
+  # --- object_detection.rs -------------------------------------------------------------------
+  # Equivalent: with zero inliers the count ratio is 0, every other ratio is clamped to [0, 1]
+  # (a NaN fraction floor returns 0.0 first), so the score is 0.0 with or without the guard.
+  '^src/object_detection\.rs:180:22: replace > with >= in ',
+
+  # --- session_geometry.rs -------------------------------------------------------------------
+  # Equivalent: a repeated index gives a zero cross product, which `len < 1e-5` rejects anyway.
+  '^src/session_geometry\.rs:68:(37|65): replace \|\| with && in ',
+  # Accepted residual: a sampled triple whose cross product is exactly 1e-5 long.
+  '^src/session_geometry\.rs:76:16: replace < with <= in ',
+  # Accepted residual: a fitted unit normal whose x component is exactly +-0.9 (it is computed as
+  # cross / |cross| from sampled points and cannot be steered onto that value).
+  '^src/session_geometry\.rs:113:43: replace < with <= in ',
+  # Equivalent: extents are max - min of dot(p -+ c, t); adding instead of subtracting the
+  # centre shifts every value by the same 2 c.t, which cancels.
+  '^src/session_geometry\.rs:123:53: replace - with \+ in ',
 ]

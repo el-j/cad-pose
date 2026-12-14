@@ -588,3 +588,213 @@ fn downsampling_averages_blocks_with_floor_and_reports_exact_sizes() {
     assert_eq!(downsample_2x(&white, 4, 4, &mut out), (2, 2));
     assert_eq!(out, [255; 4]);
 }
+
+fn unit_camera(k1: f32, k2: f32) -> PinholeIntrinsics {
+    PinholeIntrinsics {
+        k1,
+        k2,
+        ..PinholeIntrinsics::new(1.0, 1.0, 0.0, 0.0, 1, 1)
+    }
+}
+
+#[test]
+fn unprojection_newton_reaches_float_precision_under_strong_distortion() {
+    // A unit focal length and a zero principal point make pixels equal normalized coordinates, so
+    // the round trip has no pixel quantisation. Under mild distortion a wrong Newton derivative (or
+    // a plain fixed-point step) still lands within 1e-4 after eight iterations; under these strong
+    // coefficients only the exact derivative reaches the root to float precision.
+    for (k1, k2, point) in [
+        (0.3_f32, 0.1_f32, [0.9_f32, 0.27, 1.0]),
+        (0.8, 0.3, [0.6, 0.18, 1.0]),
+    ] {
+        let camera = unit_camera(k1, k2);
+        let pixel = camera.project(point).unwrap();
+        let ray = camera.unproject(pixel);
+        assert!(
+            near(ray[0], point[0], 1e-6) && near(ray[1], point[1], 1e-6),
+            "k=({k1},{k2}) {point:?} -> {ray:?}"
+        );
+    }
+}
+
+#[test]
+fn unprojection_skips_the_correction_on_the_axis_and_where_newton_cannot_step() {
+    // A distorted radius of exactly 1e-9 counts as the optical axis: no correction, even with a
+    // k1 so large that k1 r^2 = 0.01 would otherwise shrink the ray by about one percent.
+    let huge = unit_camera(1.0e16, 0.0);
+    assert_eq!(huge.unproject([1.0e-9, 0.0]), [1.0e-9, 0.0, 1.0]);
+    let above = f32::from_bits(1.0e-9_f32.to_bits() + 1);
+    let corrected = huge.unproject([above, 0.0]);
+    assert!(
+        corrected[0] < above * 0.995 && corrected[0] > above * 0.98,
+        "{corrected:?}"
+    );
+    // k1 = -2, k2 = 1: the forward curve r (1 - 2 r^2 + r^4) is flat at r = 1/sqrt(5), so the Newton
+    // derivative there is (almost) zero. The ray comes back uncorrected rather than thrown far away.
+    let flat = unit_camera(-2.0, 1.0);
+    for bits in [0x3ee4_f92d_u32, 0x3ee4_f92e] {
+        let x = f32::from_bits(bits);
+        assert_eq!(flat.unproject([x, 0.0]), [x, 0.0, 1.0], "{bits:#x}");
+    }
+    // k1 = -1 folds back at r = 1/sqrt(3) (largest distorted radius 0.385), so a distorted radius
+    // of 4 has no inverse. Newton ends on a negative radius, which is not applied: a mirrored ray
+    // through the opposite side of the image would be worse than the uncorrected one.
+    let barrel = unit_camera(-1.0, 0.0);
+    assert_eq!(barrel.unproject([4.0, 0.0]), [4.0, 0.0, 1.0]);
+}
+
+#[test]
+fn edge_sampling_counts_are_exact_for_default_spacing_budgets_and_tiny_edges() {
+    // Away from the origin, so `|b - a|` and `|b + a|` differ for every edge. The legs are
+    // 0.125 long and the hypotenuse 0.1768: ceil(12.5) + ceil(12.5) + ceil(17.68) = 44 samples.
+    let triangle = [[1.0, 1.0, 0.0], [1.125, 1.0, 0.0], [1.0, 1.125, 0.0]];
+    let config = EdgeConfig {
+        sample_spacing: 0.01,
+        ..EdgeConfig::default()
+    };
+    let model = EdgeModel::from_triangles(&triangle, &[[0, 1, 2]], config);
+    assert_eq!(model.len(), 44);
+    // A zero spacing is invalid and falls back to the 0.01 default (not to "as dense as the
+    // budget allows").
+    let fallback = EdgeConfig {
+        sample_spacing: 0.0,
+        ..config
+    };
+    assert_eq!(
+        EdgeModel::from_triangles(&triangle, &[[0, 1, 2]], fallback),
+        model
+    );
+    // A 12-point budget stretches the spacing to the total edge length / 12 = 0.4268 / 12, which
+    // gives 4 + 4 + 5 samples; the budget then stops at exactly 12.
+    let budget = EdgeModel::from_triangles(
+        &triangle,
+        &[[0, 1, 2]],
+        EdgeConfig {
+            max_points: 12,
+            ..config
+        },
+    );
+    assert_eq!(budget.len(), 12);
+    for (i, point) in budget.points[..4].iter().enumerate() {
+        let expected = 1.0 + 0.125 * (i as f32 + 0.5) / 4.0;
+        assert!(near(point.pos[0], expected, 1e-6), "{:?}", budget.points);
+        assert_eq!(point.pos[1], 1.0);
+    }
+
+    // Triangles with any one index out of range are skipped (never indexed).
+    for bad in [[99, 1, 2], [0, 99, 2], [0, 1, 99]] {
+        assert!(EdgeModel::from_triangles(&triangle, &[bad], config).is_empty());
+    }
+
+    // An edge exactly 1e-6 long is dropped (the rule is `> 1e-6`); the triangle's two other
+    // edges still give samples, all of them off the x axis.
+    let sliver = [[0.0, 0.0, 0.0], [1.0e-6, 0.0, 0.0], [0.0, 0.01, 0.0]];
+    let thin = EdgeModel::from_triangles(&sliver, &[[0, 1, 2]], config);
+    assert!(!thin.is_empty());
+    assert!(
+        thin.points.iter().all(|p| p.pos[1] > 0.0),
+        "{:?}",
+        thin.points
+    );
+}
+
+#[test]
+fn edge_visibility_uses_every_component_of_the_view_vector() {
+    // Each case isolates one coordinate: the other face never faces the camera, so the answer
+    // depends on a single product of the dot product.
+    let away = Some([0.0, 0.0, -1.0]);
+    let p = [1.0, 2.0, 3.0];
+    // y: the camera is below the point (vy = 1 - 2 = -1), so an upward face is turned away.
+    let up = edge(p, [0.0, 1.0, 0.0], away);
+    assert!(!up.is_facing_camera([1.0, 1.0, 3.0]));
+    assert!(up.is_facing_camera([1.0, 3.0, 3.0]));
+    // z alone decides for face a: 0 * vx + 0 * vy + 1 * vz with vz = 1.
+    let front = edge(p, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0]));
+    assert!(front.is_facing_camera([0.0, 2.0, 4.0]));
+    // Face b sums x and y: 1 * (2 - 1) + 1 * (1 - 2) = 0 is edge-on (not facing); with vy = 0 it
+    // faces the camera.
+    let b = edge(p, [0.0, 0.0, -1.0], Some([1.0, 1.0, 0.0]));
+    assert!(!b.is_facing_camera([2.0, 1.0, 3.0]));
+    assert!(b.is_facing_camera([2.0, 2.0, 3.0]));
+}
+
+/// Edge pixels (distance exactly zero) in row-major order as `(x, y)`.
+fn edge_pixels(ws: &DistanceFieldWorkspace) -> Vec<(usize, usize)> {
+    let w = ws.width();
+    (0..w * ws.height())
+        .filter(|&i| ws.distances()[i] == 0.0)
+        .map(|i| (i % w, i / w))
+        .collect()
+}
+
+#[test]
+fn automatic_threshold_is_twice_the_mean_over_pixels_with_any_gradient() {
+    // A 20-level step on a background with a faint 1-level stripe every third column. The stripes
+    // give many pixels a small nonzero gradient, so twice the mean over *those* pixels stays far
+    // below the step's crest and both step columns are edges. Averaging over a wrong pixel count,
+    // or multiplying instead of dividing, lands on the 12000 clamp and loses the step.
+    let (w, h) = (24, 12);
+    let image: Vec<u8> = (0..w * h)
+        .map(|i| {
+            let x = i % w;
+            100 + if x >= 12 { 20 } else { 0 } + u8::from(x % 3 == 0)
+        })
+        .collect();
+    let mut ws = DistanceFieldWorkspace::new(w, h);
+    assert_eq!(ws.compute_from_gray(&image, w, h, 0), 16);
+    let expected: Vec<(usize, usize)> = (2..10).flat_map(|y| [(11, y), (12, y)]).collect();
+    assert_eq!(edge_pixels(&ws), expected);
+    // The crest's squared magnitude lies in [60^2, 61^2): far below the 12000 ceiling.
+    assert_eq!(ws.compute_from_gray(&image, w, h, 60), 16);
+    assert_eq!(ws.compute_from_gray(&image, w, h, 61), 0);
+}
+
+#[test]
+fn non_maximum_suppression_puts_the_12_to_5_slope_in_the_diagonal_bin() {
+    // A linear ramp keeps the blurred Sobel gradient exactly (8 a, 8 b); with a : b = 12 : 5 it
+    // lies exactly on tan(22.5 deg) ~ 5/12, which the detector assigns to the diagonal bin (the
+    // horizontal and vertical bins are strict). One dark or bright pixel makes the neighbours'
+    // magnitudes differ, so the bin choice decides which pixels survive suppression.
+    let (w, h) = (8, 8);
+    let mut ws = DistanceFieldWorkspace::new(w, h);
+
+    let mut mostly_horizontal: Vec<u8> = (0..w * h)
+        .map(|i| (12 * (i % w) + 5 * (i / w)) as u8)
+        .collect();
+    mostly_horizontal[w + 3] = 0;
+    ws.compute_from_gray(&mostly_horizontal, w, h, 1);
+    assert_eq!(
+        edge_pixels(&ws),
+        [
+            (3, 2),
+            (4, 2),
+            (3, 3),
+            (2, 4),
+            (3, 4),
+            (2, 5),
+            (3, 5),
+            (4, 5),
+            (5, 5)
+        ]
+    );
+
+    let mut mostly_vertical: Vec<u8> = (0..w * h)
+        .map(|i| (5 * (i % w) + 12 * (i / w)) as u8)
+        .collect();
+    mostly_vertical[2 * w + 5] = 255;
+    mostly_vertical[4 * w] = 0;
+    ws.compute_from_gray(&mostly_vertical, w, h, 1);
+    assert_eq!(
+        edge_pixels(&ws),
+        [
+            (3, 2),
+            (4, 2),
+            (2, 3),
+            (3, 3),
+            (4, 3),
+            (2, 4),
+            (4, 5),
+            (5, 5)
+        ]
+    );
+}
