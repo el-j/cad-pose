@@ -514,7 +514,7 @@ pub(crate) struct LevelParams {
 }
 
 /// Points closer to the camera plane than this (in metres, camera frame) are not matched.
-const MIN_DEPTH: f32 = 0.02;
+pub(crate) const MIN_DEPTH: f32 = 0.02;
 
 /// Gauss-Newton steps shorter than this end a level.
 pub(crate) const STEP_TOLERANCE: f32 = 1e-5;

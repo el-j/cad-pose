@@ -46,7 +46,7 @@
 
 mod solve;
 
-pub use solve::{ArticulatedSolution, refine_articulated};
+pub use solve::{ArticulatedSolution, refine_articulated, refine_articulated_with_mounts};
 
 use std::collections::{HashMap, HashSet};
 
@@ -96,6 +96,35 @@ pub struct Mount {
     pub parent_point: [f32; 3],
     /// The point in the child part's frame (the parent frame at angle 0).
     pub child_point: [f32; 3],
+}
+
+/// Where a joint's mount point was seen in the image, for
+/// [`refine_articulated_with_mounts`].
+///
+/// The observed point is the mount's `child_point`, which moves with the joint's child part
+/// (see [`Mount`]). `weight` scales the observation's squared pixel error in the solver's cost:
+/// `0.5 · weight · (Δu² + Δv²)`, next to the robust cost of the edge points (whose residuals are
+/// in pixels too). A weight of `0.0` makes the observation have no effect at all.
+///
+/// ```
+/// use cad_pose::MountObservation;
+///
+/// // Mount 0 of joint 4 was detected at pixel (412.5, 230.0).
+/// let seen = MountObservation { joint_id: 4, mount_index: 0, pixel: [412.5, 230.0], weight: 1.0 };
+/// assert_eq!(seen.pixel, [412.5, 230.0]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct MountObservation {
+    /// [`Joint::id`] of the joint whose mount was seen.
+    pub joint_id: u32,
+    /// Index of the mount in that joint's [`Joint::mounts`].
+    pub mount_index: usize,
+    /// Observed image position `[u, v]` of the mount's child point, in pixels of the full-size
+    /// image (finite, at most `1e15` in magnitude).
+    pub pixel: [f32; 2],
+    /// Weight of the observation (finite, not negative).
+    pub weight: f32,
 }
 
 /// A joint connecting a parent part to a child part.

@@ -41,7 +41,7 @@ pub mod vio;
 
 pub use articulated::{
     ArticulatedModel, ArticulatedPart, ArticulatedSolution, Joint, JointKind, Mount,
-    refine_articulated,
+    MountObservation, refine_articulated, refine_articulated_with_mounts,
 };
 pub use camera::{PinholeIntrinsics, Pose6D};
 pub use contour::{ContourConfig, ContourModel};

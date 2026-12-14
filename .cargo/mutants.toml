@@ -153,15 +153,17 @@ exclude_re = [
   # could construct does that.
   '^src/icp\.rs:626:21: replace \*= with (\+=|/=) in Damping::failed',
   # Same path, as a deleted body: the damping is never raised because the factorization never
-  # fails (and the articulated solver's non-finite-step guard is unreachable for the same
-  # reason: H and g are finite for every point that projects into the image).
+  # fails (and the articulated solver's non-finite-step guard is unreachable for edge points for
+  # the same reason: H and g are finite for every point that projects into the image). A mount
+  # observation far off the optical axis can make H infinite, but then H stays infinite whatever
+  # the damping, so every later step fails too and raising the damping changes nothing.
   '^src/icp\.rs:626:9: replace Damping::failed with \(\)$',
   # Accepted residual: the `step.norm() < 1e-5` early exit. Continuing with steps below 1e-5
   # changes the pose by less than any test tolerance; an exactly 1e-5 step is never produced.
   '^src/icp\.rs:688:24: replace < with (==|<=) in run_level',
   # Same residual in the articulated solver: an exactly 1e-5 step is never produced. (The `==`
   # variant there is caught, because it never stops early.)
-  '^src/articulated/solve\.rs:535:28: replace < with <= in ',
+  '^src/articulated/solve\.rs:875:28: replace < with <= in ',
   # Equivalent while OUTLINE_WEIGHT == 1.0: every per-point scale yielded by
   # PointSource::facing is exactly 1.0 (the literal for edge points, OUTLINE_WEIGHT for outline
   # points), and x / 1.0 == x * 1.0 bit for bit in f32. Delete these two entries if

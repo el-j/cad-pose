@@ -509,6 +509,60 @@ The full in-diff run was then repeated against `181f651` with the new timeout ru
   gave 14 mutants, 11 caught, 3 unviable, 0 missed. Its baseline was 16 s of build and 42 s of test.
 - The `<=` variant on that line stays excluded, as an exact 1e-5 step. Its anchor moved from 526 to 535.
 
+## Later round: mount observations
+
+`refine_articulated_with_mounts` adds `MountObservation`s (a joint id, a mount index, a pixel
+and a weight) to the articulated solver as weighted reprojection rows. `refine_articulated` is
+now that function with an empty observation slice. `icp::MIN_DEPTH` became `pub(crate)` so
+that mounts use the same near-plane rule as edge points.
+
+The articulated and rigid results were compared bit for bit with `c806b29`, outside the test
+suite, in release builds:
+- 576 articulated runs: clean and noisy images, four configurations, four models, six root
+  offsets and three start angles.
+- The same 576 runs through `refine_articulated_with_mounts` with no observations, and again
+  with one zero-weight and one `-0.0`-weight observation.
+- The 576 rigid runs of the previous round.
+
+Every field was identical. A positive control with weight 1.0 changed all 576 runs.
+
+Anchor moved: `articulated/solve.rs:535:28` (the exact 1e-5 step) is now `875:28`. The comment
+on `Damping::failed` was updated: a far mount can make H infinite, but H then stays infinite
+whatever the damping, so the exclusion stays equivalent.
+
+`cargo mutants --all-features --in-diff` on `git diff c806b29` with
+`--timeout-multiplier 3 --minimum-test-timeout 120 --jobs 4` gave 96 mutants: 58 caught,
+0 missed, 0 timeouts, 38 unviable, in 4 min. The baseline was 15 s of build and 45 s of test,
+so the timeout was 136 s. No exclusion was added.
+
+Tests added:
+
+- `tests/articulated_mounts.rs` (new):
+  - The fixture is a block with a 64-sided disc hinged about the disc's own axis, so the
+    outline carries no angle information. The test checks this: turning the disc by a facet
+    changes fewer than 200 pixels.
+  - Without mounts, the disc stays 14 mm off.
+  - With three mount pixels (sub-pixel offsets, weight 30) and two 4 mm root starts, the
+    mounts end within 2 mm in the camera frame and within 0.3 mm relative to the block.
+    Measured: at most 0.67 mm and 0.06 mm. A sweep over 15 starts (outside the suite) gave at
+    most 0.80 mm and 0.07 mm.
+  - The validation rules and their order. Duplicates, zero and `-0.0` weights, and pixels of
+    exactly 1e15 are accepted.
+  - Zero-weight observations give a result `==` to `refine_articulated`. The same pixel with
+    weight 1 moves the result.
+  - A mount 1 m behind the camera gives a result `==` to the result without it.
+- `src/articulated/solve.rs` (unit):
+  - The exact residual (3, -4), cost 25, pose block of H and pose part of g for a mount at
+    (1/16, 1/8, 1).
+  - The angle column against its closed form.
+  - Chain rows rebuilt by hand and compared bit for bit. Angle columns against the closed form
+    a × (p − o) through the pinhole. Pose columns against a central difference of the twist.
+  - Mounts use the full-resolution camera at every level.
+  - The 2 cm near plane, exactly at the boundary and one ulp beyond. Behind the camera.
+  - A fixed-joint mount fills only the pose columns.
+  - A zero-weight mount whose rows would overflow (0 · ∞ = NaN) leaves the system exactly zero.
+  - A pixel derivative is zero when a turned point is hidden.
+
 ## Honest limits
 
 - The `quad.rs` "after" counts come from a run that used only the quad-related test targets:
