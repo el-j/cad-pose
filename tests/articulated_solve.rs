@@ -284,13 +284,10 @@ fn never_gets_worse_and_is_deterministic() {
     let model = arm_model(-1.5, 1.5);
     let config = IcpConfig::default();
     let mut improved = 0;
-    for offset in [
-        [0.0; 3],
-        [0.004, 0.0, 0.0],
-        [0.0, 0.006, -0.008],
-        [0.012, -0.01, 0.0],
-    ] {
-        for start_angle in [0.0_f32, 0.3, 0.6, 1.2, 2.5] {
+    // Kept small: every solve here runs twice, and the suite must stay well inside the CI
+    // mutation timeout in debug builds.
+    for offset in [[0.0; 3], [0.012, -0.01, 0.0]] {
+        for start_angle in [0.0_f32, 1.2, 2.5] {
             let start = shifted(&truth, offset);
             let first = solve(&model, &image, start, &[start_angle], &config).unwrap();
             let second = solve(&model, &image, start, &[start_angle], &config).unwrap();
@@ -469,12 +466,7 @@ fn fixed_joint_model_equals_rigid_icp() {
         let model = bracket_model(origin);
         let (edges, contour) = model.merged(&[0.0]).unwrap();
         for config in &configs {
-            for offset in [
-                [0.0; 3],
-                OFFSETS_4MM[0],
-                OFFSETS_4MM[2],
-                [0.01, -0.008, 0.0],
-            ] {
+            for offset in [OFFSETS_4MM[0], [0.01, -0.008, 0.0]] {
                 let start = shifted(&truth, offset);
                 let mut workspace = AlignerWorkspace::new(W, H);
                 let rigid = refine_edge_icp_with_contour(

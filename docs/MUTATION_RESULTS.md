@@ -459,7 +459,7 @@ Tests added:
   - A truth beyond the range stops exactly at the limit, and the limit is flagged.
   - On a noisy image the cost never rises, and two runs are bit-identical.
   - With only fixed joints the result equals `refine_edge_icp_with_contour` on the merged model,
-    bit for bit (two joint origins, three configurations, four starts, two ignored angles).
+    bit for bit (two joint origins, three configurations, two starts, two ignored angles).
   - A joint without visible points keeps its start angle bit for bit, and the other joint is
     solved exactly as without it. Out-of-range starts are clamped first. A locked joint keeps
     its value.
