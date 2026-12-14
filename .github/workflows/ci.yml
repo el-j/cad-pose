@@ -94,11 +94,29 @@ jobs:
         with:
           toolchain: 1.100.1
       - run: cargo install cargo-mutants --version 27.1.0 --locked
+      # Fails on MISSED mutants only. cargo-mutants 27.1.0 exits 2 for missed mutants and 3 for
+      # timeouts, and 3 also when both occur, so the exit code alone cannot tell them apart:
+      # missed.txt decides. Timeouts alone (mutants that loop forever) pass; any other non-zero
+      # code (1 usage error, 4 the unmutated tree fails) is a failure. See docs/MUTATION_RESULTS.md.
       - name: Mutate the changed lines
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- src > pr.diff
-          cargo mutants --all-features --in-diff pr.diff --timeout 60 --minimum-test-timeout 5
-      - if: failure()
+          rc=0
+          cargo mutants --all-features --in-diff pr.diff --timeout 60 --minimum-test-timeout 5 || rc=$?
+          if [ -s mutants.out/missed.txt ]; then
+            echo "::error::mutants not caught by any test:"
+            cat mutants.out/missed.txt
+            exit 1
+          fi
+          if [ -s mutants.out/timeout.txt ]; then
+            echo "::warning::mutants that timed out (not a failure):"
+            cat mutants.out/timeout.txt
+          fi
+          case "$rc" in
+            0|3) ;;
+            *) echo "::error::cargo mutants exited with $rc"; exit "$rc" ;;
+          esac
+      - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: mutants-out

@@ -96,8 +96,12 @@ coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 	@mkdir -p target/llvm-cov
 	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 96 --lcov --output-path target/llvm-cov/lcov.info
 
-mutate: ## Run mutation tests (requires cargo-mutants)
-	$(CARGO) mutants --all-features --jobs 6 --timeout 30 --minimum-test-timeout 2
+# Like CI, only MISSED mutants fail: exit code 3 (timeouts only) passes, and missed.txt decides
+# because 27.1.0 also exits 3 when missed mutants and timeouts occur together.
+mutate: ## Run mutation tests (requires cargo-mutants); fails only on missed mutants
+	rc=0; $(CARGO) mutants --all-features --jobs 4 --timeout 120 --minimum-test-timeout 10 || rc=$$?; \
+	if [ -s mutants.out/missed.txt ]; then cat mutants.out/missed.txt; exit 1; fi; \
+	case "$$rc" in 0|3) ;; *) exit "$$rc" ;; esac
 
 bench: ## Run Criterion PnP, distance-field, session, and ICP benchmarks
 	$(CARGO) bench --bench core

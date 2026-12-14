@@ -298,6 +298,9 @@ cargo add cad-pose --no-default-features
 
 The integration tests use deterministic synthetic frames, making the validation reproducible without camera hardware. Performance still depends on image size, sampled edge count, CPU, compiler profile, and scene conditions. Benchmark your target workload with `--release`.
 
+Mutation testing (cargo-mutants) checks that the tests notice wrong code: every surviving mutant
+is killed or excluded with a written reason. See [Mutation testing results](docs/MUTATION_RESULTS.md).
+
 `make bench` runs Criterion benchmarks for PnP, RANSAC, the distance field, quad detection,
 session updates, Edge-ICP, and depth point-cloud registration. Indicative measurements from the
 current release candidate on an
