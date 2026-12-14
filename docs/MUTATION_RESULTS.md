@@ -563,6 +563,44 @@ Tests added:
   - A zero-weight mount whose rows would overflow (0 · ∞ = NaN) leaves the system exactly zero.
   - A pixel derivative is zero when a turned point is hidden.
 
+## Final whole-branch run
+
+This section is the single place for the final numbers of the branch. A last
+`cargo mutants --all-features --in-diff` over `git diff 51eaaf6...HEAD -- src` (the branch base
+to the final commit, 5298 diff lines, as CI computes it) with `--timeout-multiplier 3
+--minimum-test-timeout 120 --jobs 4` tested **686 mutants: 590 caught, 0 missed, 1 timeout,
+95 unviable**. The unmutated baseline was 15 s of build and 45 s of test, so the timeout was
+138 s. The run took 46 min; the machine was not idle (load average about 30), so the time is an
+upper bound. The one timeout is the known endless loop `quad.rs:273:14` (`head += 1` →
+`*= 1`, listed above). Exit code 3 (timeouts only), which CI accepts.
+
+These are **in-diff** counts: only mutants on lines the branch changed. They are not the
+whole-file counts of the first table.
+
+| File | Caught | Missed | Timeout | Unviable |
+| --- | ---: | ---: | ---: | ---: |
+| `articulated.rs` | 66 | 0 | 0 | 7 |
+| `articulated/solve.rs` | 134 | 0 | 0 | 53 |
+| `contour.rs` | 58 | 0 | 0 | 2 |
+| `edge_model.rs` | 48 | 0 | 0 | 12 |
+| `icp.rs` | 168 | 0 | 0 | 19 |
+| `object_detection.rs` | 4 | 0 | 0 | 0 |
+| `quad.rs` | 110 | 0 | 1 | 1 |
+| `session.rs` | 2 | 0 | 0 | 1 |
+| **Total** | **590** | **0** | **1** | **95** |
+
+(The branch also touched `distance_transform.rs`, `error.rs`, `session_geometry.rs` and
+`vio.rs`; their changed lines produced no mutants that are not already excluded.)
+
+Anchor moved in the documentation commit: `articulated/solve.rs:877:28` (the exact 1e-5 step,
+previously `875:28`, `535:28` before that) is now `879:28`, after doc lines were added above it.
+`cargo mutants --list -f src/articulated/solve.rs` with and without `--no-config` differs by
+exactly that mutant. Any further edit above that line needs the anchor renumbered; the other
+line-anchored exclusions in `.cargo/mutants.toml` shift the same way.
+
+Other results of the final round: `cargo llvm-cov --all-targets --all-features
+--fail-under-lines 96` exits 0 with 98.33 % line coverage.
+
 ## Honest limits
 
 - The `quad.rs` "after" counts come from a run that used only the quad-related test targets:
@@ -581,3 +619,14 @@ Tests added:
   unreachable.
 - cargo-mutants does not mutate everything: macros, constants in some positions, and code
   excluded by the pre-existing PnP entries. A clean run is not a proof of correctness.
+- There is no device CI for the Android demo (`apps/`): it is built and run by hand, not by
+  any workflow here. The Kotlin/Gradle job was not run locally for this round.
+- Documented equivalent mutants and accepted residuals (above) are excluded, not killed. They
+  are argued, not proven, and a clean in-diff run says nothing about unchanged lines.
+- Exclusions are anchored on `file:line:col`. Lines shift whenever code or doc comments above
+  them change, and an excluded mutant then comes back as MISSED until its anchor is renumbered.
+  Check with `cargo mutants --list` with and without `--no-config`.
+- The whole-branch run was made on a loaded machine; the timeout is derived from the unmutated
+  suite (138 s) and so is stable, but wall-clock times here are upper bounds.
+- The documentation round was tested on Rust 1.88 (MSRV) and 1.100.1 (newest stable installed
+  and the pinned toolchain). A run on 1.99.1 was started and stopped, not completed.
