@@ -155,9 +155,10 @@ exclude_re = [
   # Accepted residual: `g_norm < 1e-4` on a distance-field gradient. A gradient below 1e-4 but
   # not exactly 0 contributes a negligible row either way; the exact value is never produced.
   '^src/icp\.rs:337:23: replace < with (==|<=) in run_level',
-  # Equivalent in practice: the damped matrix is H (a sum of outer products, positive
-  # semi-definite) plus a strictly positive diagonal, so the Cholesky factorization does not fail
-  # and the `lambda *= 10` recovery path is never taken.
+  # Accepted residual: the `lambda *= 10` path after a failed Cholesky factorization. The damped
+  # matrix is H (a sum of outer products, positive semi-definite) plus a strictly positive
+  # diagonal, so in exact arithmetic it is positive definite and the factorization cannot fail;
+  # in f32 a failure would need rounding to cancel that diagonal, which no fixture produces.
   '^src/icp\.rs:389:20: replace \*= with (\+=|/=) in run_level',
   # Accepted residual: the `step.norm() < 1e-5` early exit. Continuing with steps below 1e-5
   # changes the pose by less than any test tolerance; an exactly 1e-5 step is never produced.
