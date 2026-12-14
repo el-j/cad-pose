@@ -12,12 +12,16 @@
 //!    [`refine_depth_icp`].
 //! 5. Smooth frame-to-frame output with [`PoseSmoother`].
 //!
+//! Objects made of several rigid parts joined by fixed or revolute joints are described by an
+//! [`ArticulatedModel`], which places every part from a root pose and a vector of joint angles.
+//!
 //! Camera initialization can also use anonymous quads, externally identified markers of different
 //! physical shapes, or any external detector that supplies stable CAD keypoints. Multi-target
 //! consumers can solve every identified object independently with `solve_identified_shapes`.
 //! Anonymous marker candidates use continuity/ambiguity state in [`ArSession`]; they are not given
 //! a persistent identity or decoded payload.
 
+pub mod articulated;
 pub mod camera;
 mod contour;
 pub mod depth_icp;
@@ -35,6 +39,7 @@ mod session_config;
 mod session_geometry;
 pub mod vio;
 
+pub use articulated::{ArticulatedModel, ArticulatedPart, Joint, JointKind, Mount};
 pub use camera::{PinholeIntrinsics, Pose6D};
 pub use contour::{ContourConfig, ContourModel};
 pub use depth_icp::{

@@ -349,6 +349,47 @@ The plain solver's output was also compared bit for bit with `b7622a6` once, out
 suite: 72 runs (clean and noisy images, three configurations, twelve starts) gave identical
 bits for every field.
 
+## Later round: articulated model
+
+`src/articulated.rs` is new: `ArticulatedModel` validates a tree of parts and joints and runs
+forward kinematics (`part_poses`, `merged`). A full run on the file
+(`cargo mutants --all-features --jobs 4 --timeout 120 --minimum-test-timeout 10
+-f src/articulated.rs`) gave 57 mutants: 52 caught, 0 missed, 0 timeouts, 5 unviable. No
+exclusion was needed, so `.cargo/mutants.toml` is unchanged.
+
+The unviable ones do not compile: `PoseError` and `Joint` have no `Default`, and three
+operator swaps in `joint_transform` mix a quaternion with a vector.
+
+Design choices that leave no boundary mutant to exclude:
+
+- The axis norm is computed in `f64`, where no finite `f32` axis overflows or underflows, so
+  only the exactly zero vector is rejected. There is no small-norm threshold.
+- The breadth-first walk is `for head in 0..` over the growing link list, not a `head += 1`
+  loop, so there is no counter mutant that could loop forever.
+- The `u32` part-count guard is a `u32::try_from(..).is_err()` call. cargo-mutants generates
+  no mutant for it. Its error line is the one line of the file that coverage does not reach
+  (it would need more than 4 billion parts).
+
+Tests (`tests/articulated_model.rs`, new):
+
+- Forward kinematics against hand computation: a two-link arm, a three-link arm whose
+  composition order is checked by a point that would land elsewhere if reversed, translated and
+  rotated root poses, parts listed before their parents, and a 10 000-link chain (fixed and
+  revolute) built and evaluated without recursion.
+- Each validation rule with its exact reason string (31 cases). Among them: duplicate joints
+  between the same pair of parts, a cycle away from the root, an orphan listed first, fixed
+  joints with each limit nonzero, and an empty model. The first broken rule in input order
+  is the one reported.
+- Clamping at both limits and inside the range, locked joints (`min == max`), and fixed joints
+  ignoring any finite angle bit for bit.
+- Axis normalisation is bit-identical across scales from the smallest subnormal to
+  `f32::MAX`.
+- Angle-slice length and non-finite angles, and non-finite root poses, are rejected.
+- Three mounts stay attached at the closed-form mating angle; the off-axis one separates away
+  from it.
+- `merged` keeps the point counts, sets the input-order tags, and moves positions, directions
+  and both normals.
+
 ## Honest limits
 
 - The `quad.rs` "after" counts come from a run that used only the quad-related test targets:

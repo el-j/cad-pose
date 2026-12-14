@@ -128,4 +128,19 @@ pub enum PoseError {
     /// The camera intrinsics are unusable (non-finite values, or a non-positive focal length).
     #[error("invalid camera intrinsics")]
     InvalidIntrinsics,
+
+    /// An [`ArticulatedModel`](crate::ArticulatedModel) was given an invalid part tree or joint,
+    /// or a joint-angle vector of the wrong length.
+    ///
+    /// ```
+    /// use cad_pose::PoseError;
+    ///
+    /// let error = PoseError::InvalidJoint { reason: "joint axis is zero" };
+    /// assert_eq!(error.to_string(), "invalid joint: joint axis is zero");
+    /// ```
+    #[error("invalid joint: {reason}")]
+    InvalidJoint {
+        /// Which rule was broken; every rule has its own fixed text.
+        reason: &'static str,
+    },
 }

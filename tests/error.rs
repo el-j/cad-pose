@@ -35,6 +35,9 @@ fn all_pose_errors_have_stable_debug_clone_and_display_forms() {
         PoseError::DuplicateMarkerId { id: 9 },
         PoseError::NonFiniteInput,
         PoseError::InvalidIntrinsics,
+        PoseError::InvalidJoint {
+            reason: "joint axis is zero",
+        },
     ];
     for error in errors {
         let cloned = error.clone();
