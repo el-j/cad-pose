@@ -99,7 +99,7 @@ coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 # Like CI, only MISSED mutants fail: exit code 3 (timeouts only) passes, and missed.txt decides
 # because 27.1.0 also exits 3 when missed mutants and timeouts occur together.
 mutate: ## Run mutation tests (requires cargo-mutants); fails only on missed mutants
-	rc=0; $(CARGO) mutants --all-features --jobs 4 --timeout 120 --minimum-test-timeout 10 || rc=$$?; \
+	rc=0; $(CARGO) mutants --all-features --jobs 4 --timeout-multiplier 3 --minimum-test-timeout 120 || rc=$$?; \
 	if [ -s mutants.out/missed.txt ]; then cat mutants.out/missed.txt; exit 1; fi; \
 	case "$$rc" in 0|3) ;; *) exit "$$rc" ;; esac
 

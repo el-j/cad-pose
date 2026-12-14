@@ -444,6 +444,23 @@ fn bracket_model(angle_ignored_origin: [f32; 3]) -> ArticulatedModel {
 
 #[test]
 fn fixed_joint_model_equals_rigid_icp() {
+    fixed_joint_case(0);
+}
+
+// The configurations run as separate tests so that they run in parallel.
+#[test]
+fn fixed_joint_model_equals_rigid_icp_without_the_coarse_level() {
+    fixed_joint_case(1);
+}
+
+#[test]
+fn fixed_joint_model_equals_rigid_icp_with_few_iterations_and_a_narrow_loss() {
+    fixed_joint_case(2);
+}
+
+/// With only a fixed joint the solver equals rigid ICP on the merged model, bit for bit, in
+/// configuration `which` (default, no coarse level, or 3 fine iterations with a 1.5 px loss).
+fn fixed_joint_case(which: usize) {
     let truth = truth_root();
     let poses = bracket_model([0.06, 0.0, 0.0])
         .part_poses(&truth, &[0.0])
@@ -465,7 +482,7 @@ fn fixed_joint_model_equals_rigid_icp() {
     for origin in [[0.06, 0.0, 0.0], [-1.0, 2.0, 0.5]] {
         let model = bracket_model(origin);
         let (edges, contour) = model.merged(&[0.0]).unwrap();
-        for config in &configs {
+        for config in &configs[which..=which] {
             for offset in [OFFSETS_4MM[0], [0.01, -0.008, 0.0]] {
                 let start = shifted(&truth, offset);
                 let mut workspace = AlignerWorkspace::new(W, H);
@@ -496,8 +513,8 @@ fn fixed_joint_model_equals_rigid_icp() {
                         rigid.pose.rotation.coords.map(f32::to_bits)
                     );
                     assert_eq!(solution.angles, [0.0]);
-                    // A fixed joint's range is the single point 0, so it is always at a limit.
-                    assert_eq!(solution.at_limit, [true]);
+                    // A fixed joint cannot move, so it is never at a limit.
+                    assert_eq!(solution.at_limit, [false]);
                 }
             }
         }
@@ -562,7 +579,40 @@ fn a_joint_without_visible_points_keeps_its_start_angle() {
     let locked = arm_with_ghost(ghost_joint(0.2, 0.2));
     let solution = solve(&locked, &image, start, &[0.3, -0.9], &config).unwrap();
     assert_eq!(solution.angles[1], 0.2);
-    assert_eq!(solution.at_limit, [false, true]);
+    // It cannot move, so it is never at a limit.
+    assert_eq!(solution.at_limit, [false, false]);
+}
+
+#[test]
+fn a_fixed_joint_is_never_at_a_limit_while_a_revolute_one_is() {
+    // The arm (range [0, 0.5]) is driven to its limit by a truth of 0.9; a bolted plate on the
+    // base (fixed joint, angle 0 inside its one-point range) is not flagged.
+    let truth = truth_root();
+    let image = arm_image(&truth, 0.9);
+    let plate = Joint {
+        id: 3,
+        child: "plate".into(),
+        kind: JointKind::Fixed,
+        min_rad: 0.0,
+        max_rad: 0.0,
+        ..hinge(0.0, 0.0)
+    };
+    let model = ArticulatedModel::new(
+        vec![
+            tracked_part("base", &base_mesh()),
+            tracked_part("arm", &arm_mesh()),
+            ArticulatedPart {
+                id: "plate".into(),
+                ..Default::default()
+            },
+        ],
+        vec![hinge(0.0, 0.5), plate],
+        "base",
+    )
+    .unwrap();
+    let solution = solve(&model, &image, truth, &[0.3, 0.0], &IcpConfig::default()).unwrap();
+    assert_eq!(solution.angles, [0.5, 0.0]);
+    assert_eq!(solution.at_limit, [true, false]);
 }
 
 #[test]
@@ -640,4 +690,59 @@ fn a_level_iterates_only_with_at_least_min_inliers() {
         short.refined.final_robust_cost,
         short.refined.initial_robust_cost
     );
+}
+
+#[test]
+fn a_model_without_joints_equals_rigid_icp_down_to_the_early_exit() {
+    // On the step edge the steps shrink below the 1e-5 early exit long before 40 iterations
+    // are used up, so the two solvers must stop on the same iteration to agree bit for bit.
+    let image: Vec<u8> = (0..64 * 48)
+        .map(|i| if i % 64 < 32 { 50 } else { 114 })
+        .collect();
+    let camera = PinholeIntrinsics::new(128.0, 128.0, 32.0, 24.0, 64, 48);
+    let model = column_model();
+    let (edges, contour) = model.merged(&[]).unwrap();
+    for fine_iterations in [5, 40] {
+        let config = IcpConfig {
+            sobel_threshold: 100,
+            huber_delta_px: 3.0,
+            max_residual_px: 40.0,
+            fine_iterations,
+            coarse_iterations: 0,
+            min_inliers: 8,
+        };
+        let rigid = refine_edge_icp_with_contour(
+            &edges,
+            &contour,
+            &image,
+            64,
+            48,
+            &camera,
+            Pose6D::identity(),
+            &config,
+            &mut AlignerWorkspace::new(64, 48),
+        )
+        .unwrap();
+        let solution = refine_articulated(
+            &model,
+            &image,
+            64,
+            48,
+            &camera,
+            Pose6D::identity(),
+            &[],
+            &config,
+            &mut AlignerWorkspace::new(64, 48),
+        )
+        .unwrap();
+        assert_eq!(solution.refined, rigid, "{fine_iterations} iterations");
+        assert_eq!(
+            solution.root.translation.map(f32::to_bits),
+            rigid.pose.translation.map(f32::to_bits)
+        );
+        assert_eq!(
+            solution.root.rotation.coords.map(f32::to_bits),
+            rigid.pose.rotation.coords.map(f32::to_bits)
+        );
+    }
 }

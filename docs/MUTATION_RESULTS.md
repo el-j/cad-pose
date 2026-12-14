@@ -44,11 +44,18 @@ the exit code alone:
 `mutants.out` is uploaded on every run (`if: always()`), so a report that has timeouts but passes
 is still there to read. `make mutate` applies the same rule.
 
-Timeouts are tolerated silently: the CI job runs with `--timeout 60` (shorter than the 120 s used
-for the results below), prints any timed-out mutants as a warning and passes. A mutant that only
-makes the tests slow enough to exceed 60 s on the CI runner is therefore not reported as a
-failure; read the warning and the uploaded `mutants.out` when it appears. The missed-mutant
-error message points to `.cargo/mutants.toml` for documented exclusions.
+Timeouts are tolerated: the job prints any timed-out mutants as a warning and passes. So the
+timeout must sit well above the time a finite run of the test suite takes. Otherwise a slow
+surviving mutant would show up as a tolerated timeout instead of a failure.
+
+An earlier version used a fixed `--timeout 60`. Once the unmutated suite took about 58 s, mutants
+that survived after 72–87 s of testing would have been reported as timeouts and passed
+silently. Neither the CI job nor `make mutate` sets a fixed timeout now. Both use
+`--timeout-multiplier 3 --minimum-test-timeout 120`: cargo-mutants measures the unmutated suite
+first and gives each mutant three times that, and at least 120 s. Only mutants that never end
+still time out. The baseline measured at each round is recorded below.
+
+The missed-mutant error message points to `.cargo/mutants.toml` for documented exclusions.
 
 A timeout is a mutant that makes a loop never end, for example `index += step` turned into
 `index *= step` with `index = 0`. The tests cannot finish, so such a mutant cannot be "caught"
@@ -479,6 +486,28 @@ Tests added:
 - `src/articulated.rs` (unit) and `tests/articulated_model.rs`: `part_poses_into`,
   `parent_link`, `moved_point`, the accessors, and the `1e15` root-pose bound on every
   component, on both sides.
+
+### Fix round: final tree, baseline-derived timeout
+
+Three things changed after the round above:
+
+- The suite was trimmed and split: the fixed-joint equality now runs as three parallel tests.
+- `at_limit` is now false for joints the solver cannot move.
+- Input validation became the pure `start_state`.
+
+The full in-diff run was then repeated against `181f651` with the new timeout rule:
+`--timeout-multiplier 3 --minimum-test-timeout 120 --jobs 4`.
+
+- The unmutated baseline was 27 s of build and 45 s of test, so the timeout was set to 136 s.
+- The run tested 247 mutants in 18 min: 205 caught, 1 missed, 41 unviable, 0 timeouts.
+- The missed mutant was `articulated/solve.rs:535:28` `step.norm() < STEP_TOLERANCE` → `==`.
+  - One of the trimmed fixed-joint starts used to catch it.
+  - It is now killed by `a_model_without_joints_equals_rigid_icp_down_to_the_early_exit`.
+  - That test runs a joint-free model on the step edge with 5 and 40 fine iterations. It must stop on the same iteration as rigid ICP, bit for bit, which a solver that never exits early does not do.
+- That test is the only change after the full run. A targeted re-run on the final tree confirms
+  the fix: `-F 'Articulated.*run_level|start_state|refine_articulated|check_inputs|part_poses_into'`
+  gave 14 mutants, 11 caught, 3 unviable, 0 missed. Its baseline was 16 s of build and 42 s of test.
+- The `<=` variant on that line stays excluded, as an exact 1e-5 step. Its anchor moved from 526 to 535.
 
 ## Honest limits
 

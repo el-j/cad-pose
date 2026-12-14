@@ -602,10 +602,7 @@ impl ArticulatedModel {
         angles: &[f32],
         out: &mut [Pose6D],
     ) -> Result<(), PoseError> {
-        self.check_angles(angles)?;
-        if !pose_in_range(root_pose) {
-            return Err(PoseError::NonFiniteInput);
-        }
+        self.check_inputs(root_pose, angles)?;
         if out.len() != self.parts.len() {
             return Err(invalid(POSE_BUFFER));
         }
@@ -682,6 +679,17 @@ impl ArticulatedModel {
             EdgeModel { points: edges },
             ContourModel { points: contour },
         ))
+    }
+
+    /// The checks of [`part_poses`](Self::part_poses): the angle count, then finite angles, then
+    /// a root pose whose components are finite and at most `1e15` in magnitude.
+    fn check_inputs(&self, root_pose: &Pose6D, angles: &[f32]) -> Result<(), PoseError> {
+        self.check_angles(angles)?;
+        if pose_in_range(root_pose) {
+            Ok(())
+        } else {
+            Err(PoseError::NonFiniteInput)
+        }
     }
 
     /// Rejects an angle slice of the wrong length or with a non-finite entry.

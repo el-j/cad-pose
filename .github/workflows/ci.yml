@@ -102,7 +102,10 @@ jobs:
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- src > pr.diff
           rc=0
-          cargo mutants --all-features --in-diff pr.diff --timeout 60 --minimum-test-timeout 5 || rc=$?
+          # No fixed --timeout: cargo-mutants measures the unmutated test suite and allows each
+          # mutant 3x that (at least 120 s), so a slow but finite surviving mutant is reported as
+          # MISSED, not hidden as a tolerated TIMEOUT. Only endless loops still time out.
+          cargo mutants --all-features --in-diff pr.diff --timeout-multiplier 3 --minimum-test-timeout 120 || rc=$?
           if [ -s mutants.out/missed.txt ]; then
             echo "::error::mutants not caught by any test (add a test, or an exclude_re entry with its reason in .cargo/mutants.toml):"
             cat mutants.out/missed.txt

@@ -65,9 +65,9 @@ pub struct ArticulatedSolution {
     /// One angle per joint, in the order of [`ArticulatedModel::joints`], each inside its
     /// joint's `[min_rad, max_rad]`. A fixed joint's angle is `0.0`.
     pub angles: Vec<f32>,
-    /// Per joint: `true` when its final angle is within `1e-4` rad of `min_rad` or of
-    /// `max_rad`. A fixed joint, or a revolute joint with `min_rad == max_rad`, has a range of
-    /// one point and so is always at its limit.
+    /// Per joint: `true` when the solver moved the joint and its final angle is within `1e-4`
+    /// rad of `min_rad` or of `max_rad`. A fixed joint, or a revolute joint with
+    /// `min_rad == max_rad`, cannot move, so it is never at a limit (`false`).
     pub at_limit: Vec<bool>,
     /// Residual statistics and robust costs, exactly as [`crate::refine_edge_icp_with_contour`]
     /// reports them, taken over the points of every part at the returned root pose and angles.
@@ -99,7 +99,8 @@ pub struct ArticulatedSolution {
 /// An angle on which no matched point depends (for example the joint of a part without
 /// visible points) has a zero Jacobian column. Its row of the normal equations is then zero
 /// apart from the damping, so its step is exactly zero and the angle keeps its start value; it
-/// is reported at a limit only if that value is within `1e-4` rad of one.
+/// is reported at a limit only if that value is within `1e-4` rad of one. A fixed or locked
+/// joint (`min_rad == max_rad`) is not an unknown and is never reported at a limit.
 ///
 /// Before solving, every start angle is clamped into its range (a fixed joint's to `0.0`). The
 /// returned state is never worse than that start: if the full-resolution robust cost at the
@@ -163,30 +164,24 @@ pub fn refine_articulated(
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
 ) -> Result<ArticulatedSolution, PoseError> {
+    let start = start_state(model, initial_root, initial_angles)?;
     let mut aligner = Articulated::new(model);
-    // Checks the angle count, the angles and the root pose, as `part_poses` does.
-    model.part_poses_into(&initial_root, initial_angles, &mut aligner.relative)?;
-    let angles = model
-        .joints
-        .iter()
-        .zip(initial_angles)
-        .map(|(joint, &angle)| angle.clamp(joint.min_rad, joint.max_rad))
-        .collect();
-    let start = State {
-        root: initial_root,
-        angles,
-    };
     let image = GrayImage {
         pixels: gray_image,
         width,
         height,
     };
     let (state, refined) = align(&mut aligner, image, intrinsics, start, config, workspace)?;
+    // A joint that is not an unknown (fixed, or locked by `min_rad == max_rad`) cannot move,
+    // so it is never at a limit.
     let at_limit = model
         .joints
         .iter()
         .zip(&state.angles)
-        .map(|(joint, &angle)| at_limit(angle, joint.min_rad, joint.max_rad))
+        .zip(&aligner.unknown_of)
+        .map(|((joint, &angle), unknown)| {
+            unknown.is_some() && at_limit(angle, joint.min_rad, joint.max_rad)
+        })
         .collect();
     Ok(ArticulatedSolution {
         root: state.root,
@@ -194,6 +189,20 @@ pub fn refine_articulated(
         at_limit,
         refined,
     })
+}
+
+/// The solver's start: `root` and every angle clamped into its joint's range (a fixed joint's
+/// to `0.0`), after the checks of [`ArticulatedModel::part_poses`]. It touches no solver
+/// buffer: the part poses of the solver are only ever written by `Articulated::place`.
+fn start_state(model: &ArticulatedModel, root: Pose6D, angles: &[f32]) -> Result<State, PoseError> {
+    model.check_inputs(&root, angles)?;
+    let angles = model
+        .joints
+        .iter()
+        .zip(angles)
+        .map(|(joint, &angle)| angle.clamp(joint.min_rad, joint.max_rad))
+        .collect();
+    Ok(State { root, angles })
 }
 
 /// `true` when `angle` is within [`AT_LIMIT_RAD`] of `min_rad` or of `max_rad`.
@@ -650,6 +659,34 @@ mod tests {
         // Just outside the tolerance from each bound.
         assert!(!at_limit(0.4998, -0.5, 0.5));
         assert!(!at_limit(-0.4998, -0.5, 0.5));
+    }
+
+    #[test]
+    fn the_start_state_is_checked_and_clamped_without_any_solver_buffer() {
+        let model = tree();
+        let root = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 2.0));
+        // Fixed (ignored 3.0) -> 0; revolute [-1, 1]: 7.0 -> 1, -0.25 stays; locked 0.5.
+        let start = start_state(&model, root, &[3.0, 7.0, -4.0, -0.25]).expect("valid input");
+        assert_eq!(start.root, root);
+        assert_eq!(start.angles, [0.0, 1.0, 0.5, -0.25]);
+        assert_eq!(
+            start_state(&model, root, &[0.0; 3]),
+            Err(PoseError::InvalidJoint {
+                reason: "angle count does not match joint count"
+            })
+        );
+        assert_eq!(
+            start_state(&model, root, &[0.0, f32::NAN, 0.0, 0.0]),
+            Err(PoseError::NonFiniteInput)
+        );
+        let far = Pose6D::from_parts(UnitQuaternion::identity(), Vector3::new(2e15, 0.0, 0.0));
+        assert_eq!(
+            start_state(&model, far, &[0.0; 4]),
+            Err(PoseError::NonFiniteInput)
+        );
+        // A fresh solver's part poses are written only by `place`.
+        let aligner = Articulated::new(&model);
+        assert!(aligner.relative.iter().all(|p| *p == Pose6D::identity()));
     }
 
     #[test]
