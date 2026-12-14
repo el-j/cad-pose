@@ -41,6 +41,25 @@ pub enum PoseError {
     #[error("edge model is empty")]
     EmptyEdgeModel,
 
+    /// The sampled CAD point model contains no usable points.
+    #[error("point model is empty")]
+    EmptyPointModel,
+
+    /// No depth points were supplied for 3D registration.
+    #[error("depth point cloud is empty")]
+    EmptyDepthPoints,
+
+    /// The requested brute-force nearest-neighbor pass exceeds the configured work bound.
+    #[error(
+        "depth registration needs {got} correspondence checks, above the configured limit {limit}"
+    )]
+    TooManyPointComparisons {
+        /// Configured maximum model-times-depth comparisons.
+        limit: usize,
+        /// Requested model-times-depth comparisons.
+        got: usize,
+    },
+
     /// No visible edge points projected inside the image frame.
     #[error("no visible edge points projected inside the camera image")]
     NoVisibleEdges,

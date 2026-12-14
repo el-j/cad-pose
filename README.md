@@ -10,13 +10,13 @@ Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no
 `cad-pose` aligns known triangle meshes and fiducial markers to grayscale camera frames. It is aimed at AR, robotics, inspection, and prototyping on desktop, mobile ARM, and other Rust-capable targets.
 
 > [!NOTE]
-> The crate is currently at the `0.1.x` maturity level. Its APIs and numerical behavior may still evolve, so pin a compatible version and validate accuracy against your camera, model scale, and operating conditions before production use.
+> The crate is currently at the `0.3.x` maturity level. Its APIs and numerical behavior may still evolve, so pin a compatible version and validate accuracy against your camera, depth sensor, model scale, and operating conditions before production use.
 
 ## What it provides
 
 - **Model preparation:** extract crease, silhouette, and boundary samples from triangle meshes.
 - **Pose initialization:** EPnP, RANSAC-PnP, planar quadrilateral solving, and pure-Rust fiducial quad detection.
-- **Pose refinement:** reusable edge workspaces, Sobel/NMS, an exact `O(N)` Euclidean distance transform, and Huber/Cauchy-weighted `SE(3)` refinement.
+- **Pose refinement:** reusable edge workspaces, Sobel/NMS, an exact `O(N)` Euclidean distance transform, Huber/Cauchy-weighted `SE(3)` refinement, and robust 3D depth-point ICP.
 - **Visual-inertial tracking:** Shi-Tomasi feature detection, pyramidal Lucas-Kanade flow, forward-backward rejection, and IMU attitude/translation estimation.
 - **High-level AR session:** lifecycle, tracking state, camera prediction, light estimate, point cloud, plane detection, hit testing, and anchors.
 - **Interop:** optional `glam` matrix conversion and optional `serde` support.
@@ -73,8 +73,42 @@ The published crate includes complete, executable examples:
 | [`ar_session_demo.rs`](examples/ar_session_demo.rs) | AR-session lifecycle, quad lock, VIO, light estimate, point cloud, planes, hit test, and anchors | `cargo run --release --example ar_session_demo` |
 | [`markerless_pose.rs`](examples/markerless_pose.rs) | Detector keypoint handoff, robust markerless pose, RMSE, and inlier fraction | `cargo run --release --example markerless_pose` |
 | [`multi_object_adapter.rs`](examples/multi_object_adapter.rs) | Simulated living-room/kitchen detector output to independent multi-object 3D poses | `cargo run --release --example multi_object_adapter` |
+| [`cad_depth_alignment.rs`](examples/cad_depth_alignment.rs) | Sampled CAD surface alignment to depth points with 3D fit-quality diagnostics | `cargo run --release --example cad_depth_alignment` |
 
 The examples are also built by CI with all targets, so they remain usable as the API changes.
+
+## Depth point-cloud registration
+
+Depth cameras, structured-light sensors, stereo reconstruction, and AR depth APIs can provide 3D
+points in a camera coordinate frame. `cad-pose` can align them directly to a sampled CAD surface:
+
+```rust
+use cad_pose::{DepthIcpConfig, PointModel, Pose6D, refine_depth_icp};
+
+let vertices = [
+    [-0.1, -0.1, 0.0],
+    [0.1, -0.1, 0.0],
+    [0.0, 0.1, 0.0],
+    [0.0, 0.0, 0.1],
+];
+let triangles = [[0, 1, 2], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+let model = PointModel::from_triangles(&vertices, &triangles, 0.01, 4_000);
+let result = refine_depth_icp(
+    &model,
+    &depth_points,
+    coarse_initial_pose,
+    &DepthIcpConfig::default(),
+)?;
+println!("{:?} {:.3}", result.pose, result.quality.score(0.01));
+```
+
+The result contains inlier support, target coverage, RMS/maximum residual, geometric
+observability, objective cost, convergence, and the refined `Pose6D`. Use matching units between
+the CAD model and depth points; meters are recommended. Point-to-point ICP is a local optimizer,
+so provide a coarse pose from PnP, object detection, plane/contact constraints, or several
+application-chosen initial seeds. Nearest-neighbor matching is currently brute force; the default
+work bound is 16 million model-by-depth comparisons per pass, so downsample dense sensor clouds
+before registration.
 
 ## Markerless object lock
 
@@ -259,12 +293,14 @@ cargo add cad-pose --no-default-features
 - Planar quad and fiducial detection.
 - Edge-ICP convergence, noise, clutter, and partial occlusion.
 - Visual-inertial tracking.
+- Depth point-cloud to CAD registration, outlier rejection, convergence, and quality scoring.
 - AR-session state, hit testing, planes, point clouds, and anchors.
 
 The integration tests use deterministic synthetic frames, making the validation reproducible without camera hardware. Performance still depends on image size, sampled edge count, CPU, compiler profile, and scene conditions. Benchmark your target workload with `--release`.
 
 `make bench` runs Criterion benchmarks for PnP, RANSAC, the distance field, quad detection,
-session updates, and Edge-ICP. Indicative measurements from the current release candidate on an
+session updates, Edge-ICP, and depth point-cloud registration. Indicative measurements from the
+current release candidate on an
 Apple M3 Pro (Rust 1.100.1, release profile) are:
 
 | Workload | Median |
@@ -275,6 +311,7 @@ Apple M3 Pro (Rust 1.100.1, release profile) are:
 | Quad detect + solve, 320×240 | 252 µs |
 | `ArSession::update`, 320×240 | 489 µs |
 | Edge-ICP, 480×270 synthetic triangle | 1.90 ms |
+| Depth ICP, twelve points | 5.40 µs |
 
 These are reproducible synthetic workloads, not universal camera guarantees. Use the benchmark
 suite and a representative hardware/device camera for production sizing.

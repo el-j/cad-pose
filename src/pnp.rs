@@ -738,7 +738,7 @@ fn init_dlt_pnp(
     Some(Pose6D::from_matrix_translation(rot, [t.x, t.y, t.z]))
 }
 
-fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
+pub(crate) fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
     // A non-finite matrix has no meaningful nearest rotation; the SVD would return NaNs.
     if !m.iter().all(|value| value.is_finite()) {
         return None;

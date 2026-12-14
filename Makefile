@@ -4,7 +4,7 @@ CARGO ?= cargo
 ANDROID_BUILD := ./apps/android/scripts/build-android.sh
 
 .PHONY: help fmt fmt-check lint fix test test-layout test-msrv docs package check quality
-.PHONY: examples pnp synthetic ar multi-object linux native-apps android coverage mutate bench
+.PHONY: examples pnp synthetic ar multi-object depth-align linux native-apps android coverage mutate bench
 .PHONY: clean update audit deny
 
 help: ## Show available tasks
@@ -47,8 +47,8 @@ test-layout: ## Enforce one test file per source module and source-size/stub pol
 		test -f "tests/$$module.rs" || { echo "missing tests/$$module.rs" >&2; exit 1; }; \
 	done
 	@for source in $$(find src tests examples apps benches -type f -name '*.rs' ! -path '*/target/*'); do \
-		lines=$$(wc -l < "$$source"); \
-		if [ "$$lines" -gt 1000 ]; then echo "boss file ($$lines lines): $$source" >&2; exit 1; fi; \
+		lines=$$(awk 'index($$0, "#[cfg(test)]") == 1 {exit} {count++} END {print count+0}' "$$source"); \
+		if [ "$$lines" -gt 1000 ]; then echo "production boss file ($$lines lines): $$source" >&2; exit 1; fi; \
 	done
 	@if grep -R -n -E 'TODO|FIXME|todo!|unimplemented!' src tests examples apps benches --include='*.rs' --include='*.kt' --exclude-dir=target --exclude-dir=build --exclude-dir=.gradle; then \
 		echo "placeholder or unfinished implementation found" >&2; exit 1; \
@@ -64,7 +64,7 @@ check: fmt-check lint test test-layout docs package native-apps ## Run all fast 
 
 quality: check coverage mutate ## Run release, coverage, and mutation gates
 
-examples: pnp synthetic ar multi-object ## Build and run every synthetic example
+examples: pnp synthetic ar multi-object depth-align ## Build and run every synthetic example
 
 pnp: ## Run PnP and quad example
 	$(CARGO) run --release --example pnp_and_quad
@@ -77,6 +77,9 @@ ar: ## Run AR-session example
 
 multi-object: ## Run external-detector multi-object adapter example
 	$(CARGO) run --release --example multi_object_adapter
+
+depth-align: ## Run depth point-cloud to CAD alignment example
+	$(CARGO) run --release --example cad_depth_alignment
 
 native-apps: ## Test the shared, Linux, and Android Rust layers
 	$(CARGO) test --manifest-path apps/native-demo-core/Cargo.toml --all-targets

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `PointModel`, deterministic triangle/sub-mesh surface sampling, robust `refine_depth_icp`,
+  and `AlignmentQuality` for CAD-to-depth point-cloud pose registration.
+- `cad_depth_alignment` example and a Criterion benchmark for synthetic depth-to-CAD alignment.
+
 ## [0.3.2] - 2026-12-13
 
 ### Added

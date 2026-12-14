@@ -2,9 +2,10 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use cad_pose::{
-    AlignerWorkspace, ArSession, DistanceFieldWorkspace, EdgeConfig, EdgeModel, IcpConfig,
-    PinholeIntrinsics, Pose6D, QuadDetectorConfig, RansacConfig, SessionConfig,
-    detect_and_solve_quads, refine_edge_icp_with_config, solve_pnp, solve_pnp_ransac,
+    AlignerWorkspace, ArSession, DepthIcpConfig, DistanceFieldWorkspace, EdgeConfig, EdgeModel,
+    IcpConfig, PinholeIntrinsics, PointModel, Pose6D, QuadDetectorConfig, RansacConfig,
+    SessionConfig, detect_and_solve_quads, refine_depth_icp, refine_edge_icp_with_config,
+    solve_pnp, solve_pnp_ransac,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
 use nalgebra::{UnitQuaternion, Vector3};
@@ -185,11 +186,52 @@ fn benchmark_edge_icp(criterion: &mut Criterion) {
     });
 }
 
+fn benchmark_depth_icp(criterion: &mut Criterion) {
+    let model = PointModel::from_points(&[
+        [-0.13, -0.09, -0.03],
+        [-0.08, 0.11, 0.02],
+        [0.14, -0.10, 0.05],
+        [0.12, 0.08, -0.07],
+        [-0.02, -0.15, 0.09],
+        [0.03, 0.14, 0.08],
+        [-0.15, 0.03, 0.00],
+        [0.16, 0.01, 0.02],
+        [0.00, -0.03, 0.13],
+        [0.05, 0.05, -0.11],
+        [-0.07, 0.06, 0.10],
+        [0.08, -0.07, -0.08],
+    ]);
+    let truth = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.22, -0.18, 0.12),
+        Vector3::new(0.14, -0.06, 0.82),
+    );
+    let depth_points = model
+        .points
+        .iter()
+        .map(|point| truth.transform_point(point.position))
+        .collect::<Vec<_>>();
+    let initial = Pose6D::from_parts(
+        truth.rotation * UnitQuaternion::from_euler_angles(0.01, -0.008, 0.006),
+        truth.translation + Vector3::new(0.004, -0.003, 0.005),
+    );
+    criterion.bench_function("depth_icp_twelve_points", |bencher| {
+        bencher.iter(|| {
+            refine_depth_icp(
+                &model,
+                black_box(&depth_points),
+                black_box(initial),
+                &DepthIcpConfig::default(),
+            )
+        })
+    });
+}
+
 criterion_group!(
     core_benches,
     benchmark_pnp,
     benchmark_distance_field,
     benchmark_quad_and_session,
-    benchmark_edge_icp
+    benchmark_edge_icp,
+    benchmark_depth_icp
 );
 criterion_main!(core_benches);

@@ -16,6 +16,9 @@ fn all_pose_errors_have_stable_debug_clone_and_display_forms() {
             got: 8,
         },
         PoseError::EmptyEdgeModel,
+        PoseError::EmptyPointModel,
+        PoseError::EmptyDepthPoints,
+        PoseError::TooManyPointComparisons { limit: 10, got: 20 },
         PoseError::NoVisibleEdges,
         PoseError::InsufficientMarkerlessCorrespondences { needed: 4, got: 3 },
         PoseError::LowObjectConfidence {

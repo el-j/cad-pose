@@ -8,7 +8,9 @@
 //! 3. Refine the pose in real time against live grayscale frames with [`refine_edge_icp`] using
 //!    zero-allocation Sobel edge detection, an $O(N)$ Felzenszwalb Euclidean Distance Transform,
 //!    and Huber-weighted $\mathrm{SE}(3)$ Gauss–Newton / Levenberg–Marquardt optimization.
-//! 4. Smooth frame-to-frame output with [`PoseSmoother`].
+//! 4. For depth sensors, sample a [`PointModel`] from the CAD mesh and align depth points with
+//!    [`refine_depth_icp`].
+//! 5. Smooth frame-to-frame output with [`PoseSmoother`].
 //!
 //! Camera initialization can also use anonymous quads, externally identified markers of different
 //! physical shapes, or any external detector that supplies stable CAD keypoints. Multi-target
@@ -17,6 +19,7 @@
 //! a persistent identity or decoded payload.
 
 pub mod camera;
+pub mod depth_icp;
 pub mod distance_transform;
 pub mod edge_model;
 pub mod error;
@@ -32,6 +35,9 @@ mod session_geometry;
 pub mod vio;
 
 pub use camera::{PinholeIntrinsics, Pose6D};
+pub use depth_icp::{
+    AlignmentQuality, DepthIcpConfig, DepthIcpResult, PointModel, SurfacePoint, refine_depth_icp,
+};
 pub use distance_transform::DistanceFieldWorkspace;
 pub use edge_model::{EdgeConfig, EdgeModel, EdgePoint, TaggedSubmesh};
 pub use error::PoseError;
