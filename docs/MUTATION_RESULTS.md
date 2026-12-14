@@ -592,8 +592,8 @@ whole-file counts of the first table.
 (The branch also touched `distance_transform.rs`, `error.rs`, `session_geometry.rs` and
 `vio.rs`; their changed lines produced no mutants that are not already excluded.)
 
-Anchor moved in the documentation commit: `articulated/solve.rs:877:28` (the exact 1e-5 step,
-previously `875:28`, `535:28` before that) is now `879:28`, after doc lines were added above it.
+Anchor moved in the documentation commit: `articulated/solve.rs` (the exact 1e-5 step): the anchor was `875:28` (`535:28`
+before) and is now `879:28`, after doc lines were added above it.
 `cargo mutants --list -f src/articulated/solve.rs` with and without `--no-config` differs by
 exactly that mutant. Any further edit above that line needs the anchor renumbered; the other
 line-anchored exclusions in `.cargo/mutants.toml` shift the same way.

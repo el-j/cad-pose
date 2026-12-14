@@ -21,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   together, with angle clamping and `at_limit` flags.
 - `refine_articulated_with_mounts` and `MountObservation`: observed mount points as weighted
   reprojection residuals (the weight is unitless; tens are typical).
+- `PoseError::InvalidJoint { reason }`, returned for an invalid articulated model or mount
+  observation. `PoseError` is `#[non_exhaustive]`, so a new variant is not a breaking change for
+  callers that already match with a wildcard arm.
+- `icp::OUTLINE_WEIGHT` (`1.0`): the weight of an outline point relative to a crease edge point
+  in `refine_edge_icp_with_contour` and the articulated solver.
 - `docs/ARTICULATED.md` guide and the `articulated_arm` example (run in CI by
   `tests/articulated_example.rs`).
 
@@ -32,6 +37,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `docs/MUTATION_RESULTS.md`.
 - Minimum supported Rust version is unchanged (1.88).
 
+### Fixed
+
+- `FitQuality::score` returned NaN for a NaN `min_inlier_fraction`; it now returns `0.0`.
+
 ### Behaviour notes
 
 - The articulated angle columns of edge points use central finite differences, so they are noisy
@@ -39,8 +48,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   alone; mounts weigh about 4x more at the coarse pyramid level (costs and guards are evaluated
   at the fine level, so the result is never worse than the start); outlines use stored
   face-normal winding with no occlusion test. See "Known limits" in `docs/ARTICULATED.md`.
-- Mutation hardening found one bug: `FitQuality::score` returned NaN for a NaN
-  `min_inlier_fraction`; it now returns `0.0`.
 
 ## [0.3.2] - 2026-12-13
 

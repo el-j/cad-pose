@@ -62,7 +62,7 @@ The model, the synthetic image, the solve and the checks live in
 [`examples/articulated_arm.rs`](../examples/articulated_arm.rs) (run it with
 `cargo run --release --example articulated_arm`); CI runs the same code from
 `tests/articulated_example.rs`. It starts 4 mm and 0.3 rad off and ends at about 0.2 mm and
-0.02 rad. The building blocks, compiled as a doc-test:
+0.016 rad. The building blocks, compiled as a doc-test:
 
 ```rust
 use cad_pose::{

@@ -345,7 +345,8 @@ fn three_visible_mounts_pin_a_poorly_textured_part() {
     let image = disc_image();
     let start = shifted(&truth_root(), [0.0024, 0.0, 0.0032]);
 
-    // The image alone leaves the disc's angle where it started (measured: 14 mm off).
+    // The image alone leaves the disc's angle where it started (measured: 14.0 mm off; the bound
+    // is 5 mm so that float differences between platforms cannot flip it).
     let plain = solve(&model, &image, start, &[START_ANGLE], &[]).unwrap();
     let (plain_error, _) = mount_errors(&plain);
     assert!(plain_error > 0.005, "without mounts: {plain_error} m");
