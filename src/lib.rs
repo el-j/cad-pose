@@ -39,7 +39,10 @@ mod session_config;
 mod session_geometry;
 pub mod vio;
 
-pub use articulated::{ArticulatedModel, ArticulatedPart, Joint, JointKind, Mount};
+pub use articulated::{
+    ArticulatedModel, ArticulatedPart, ArticulatedSolution, Joint, JointKind, Mount,
+    refine_articulated,
+};
 pub use camera::{PinholeIntrinsics, Pose6D};
 pub use contour::{ContourConfig, ContourModel};
 pub use depth_icp::{

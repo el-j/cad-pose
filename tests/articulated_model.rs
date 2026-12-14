@@ -914,3 +914,73 @@ fn models_are_deterministic() {
     );
     assert_eq!(build().merged(&angles), build().merged(&angles));
 }
+
+#[test]
+fn accessors_expose_parts_joints_and_root_in_input_order() {
+    let model = ArticulatedModel::new(
+        vec![part("arm", &[[1.0, 2.0, 3.0]]), part("base", &[])],
+        vec![revolute(
+            7,
+            "base",
+            "arm",
+            [0.0, 0.0, 2.0],
+            [1.0, 0.0, 0.0],
+            -1.0,
+            1.0,
+        )],
+        "base",
+    )
+    .expect("valid tree");
+    assert_eq!(model.root(), "base");
+    let ids: Vec<&str> = model.parts().iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["arm", "base"]);
+    assert_eq!(model.parts()[0].edges.points[0].pos, [1.0, 2.0, 3.0]);
+    assert_eq!(model.joints().len(), 1);
+    let joint = &model.joints()[0];
+    assert_eq!(joint.id, 7);
+    assert_eq!(
+        (joint.parent.as_str(), joint.child.as_str()),
+        ("base", "arm")
+    );
+    // The stored axis is the normalised one.
+    assert_eq!(joint.axis, [0.0, 0.0, 1.0]);
+    assert_eq!(
+        (joint.origin, joint.min_rad, joint.max_rad),
+        ([1.0, 0.0, 0.0], -1.0, 1.0)
+    );
+}
+
+#[test]
+fn root_pose_components_above_1e15_are_rejected() {
+    let model = three_link_arm();
+    let limit = 1.0e15_f32;
+    let above = limit.next_up();
+    let at = |value: f32, index: usize| {
+        let mut translation = Vector3::zeros();
+        let mut coords = [0.0_f32, 0.0, 0.0, 1.0];
+        if index < 3 {
+            translation[index] = value;
+        } else {
+            coords[index - 3] = value;
+        }
+        let rotation = UnitQuaternion::new_unchecked(Quaternion::new(
+            coords[3], coords[0], coords[1], coords[2],
+        ));
+        Pose6D::from_parts(rotation, translation)
+    };
+    for index in 0..7 {
+        for sign in [1.0_f32, -1.0] {
+            assert_eq!(
+                model.part_poses(&at(sign * above, index), &[0.0, 0.0]),
+                Err(PoseError::NonFiniteInput),
+                "component {index}, sign {sign}"
+            );
+            assert!(
+                model
+                    .part_poses(&at(sign * limit, index), &[0.0, 0.0])
+                    .is_ok(),
+                "component {index}, sign {sign}"
+            );
+        }
+    }
+}

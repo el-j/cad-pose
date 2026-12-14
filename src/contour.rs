@@ -123,7 +123,7 @@ impl ContourModel {
 }
 
 /// `true` when exactly one of the two face normals of `p` faces `camera`.
-fn is_silhouette(p: &EdgePoint, camera: [f32; 3]) -> bool {
+pub(crate) fn is_silhouette(p: &EdgePoint, camera: [f32; 3]) -> bool {
     let Some(normal_b) = p.normal_b else {
         return false;
     };

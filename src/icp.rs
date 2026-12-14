@@ -1,7 +1,8 @@
 //! Real-time Huber-weighted SE(3) Edge-ICP pose refinement against live grayscale frames.
 
+use crate::articulated::{ArticulatedPart, moved_point};
 use crate::camera::{PinholeIntrinsics, Pose6D};
-use crate::contour::ContourModel;
+use crate::contour::{ContourModel, is_silhouette};
 use crate::distance_transform::{DistanceFieldWorkspace, downsample_2x};
 use crate::edge_model::{EdgeModel, EdgePoint};
 use crate::error::PoseError;
@@ -136,16 +137,21 @@ pub fn refine_edge_icp_with_config(
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
 ) -> Result<RefinedPose, PoseError> {
-    refine_with_source(
-        PointSource::Edges(model),
-        gray_image,
+    let mut rigid = Rigid(PointSource::Edges(model));
+    let image = GrayImage {
+        pixels: gray_image,
         width,
         height,
+    };
+    align(
+        &mut rigid,
+        image,
         intrinsics,
         initial_pose,
         config,
         workspace,
     )
+    .map(|(_, r)| r)
 }
 
 /// Scale of the robust weight and robust cost of an outline point from a [`ContourModel`],
@@ -189,79 +195,214 @@ pub fn refine_edge_icp_with_contour(
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
 ) -> Result<RefinedPose, PoseError> {
-    refine_with_source(
-        PointSource::EdgesAndContour(model, contour),
-        gray_image,
+    let mut rigid = Rigid(PointSource::EdgesAndContour(model, contour));
+    let image = GrayImage {
+        pixels: gray_image,
         width,
         height,
+    };
+    align(
+        &mut rigid,
+        image,
         intrinsics,
         initial_pose,
         config,
         workspace,
     )
+    .map(|(_, r)| r)
 }
 
 /// The 3D points the solver matches against the image.
 #[derive(Clone, Copy)]
-enum PointSource<'a> {
+pub(crate) enum PointSource<'a> {
     /// Crease and boundary points only (the plain solver).
     Edges(&'a EdgeModel),
     /// Crease and boundary points plus the view-dependent outline of a [`ContourModel`].
     EdgesAndContour(&'a EdgeModel, &'a ContourModel),
+    /// The edge and outline points of every part of an articulated model, each part moved by
+    /// its pose relative to the root part (`poses[i]` for `parts[i]`). The points are those of
+    /// [`ArticulatedModel::merged`](crate::ArticulatedModel::merged) for the same poses, in the
+    /// same order and with the same tags (the part index).
+    Parts(&'a [ArticulatedPart], &'a [Pose6D]),
 }
 
 impl<'a> PointSource<'a> {
     /// `true` when there is no point to match at all.
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         match self {
             Self::Edges(model) => model.is_empty(),
             Self::EdgesAndContour(model, contour) => model.is_empty() && contour.is_empty(),
+            Self::Parts(parts, _) => parts
+                .iter()
+                .all(|part| part.edges.is_empty() && part.contour.is_empty()),
         }
     }
 
     /// The points to match seen from `camera_origin_obj`, each with its weight scale: the edge
     /// points that face the camera (scale `1.0`) in model order, then the outline points (scale
-    /// [`OUTLINE_WEIGHT`]) in contour order. Allocation-free.
-    fn facing(
+    /// [`OUTLINE_WEIGHT`]) in contour order. For [`PointSource::Parts`] the parts' edge points
+    /// come first, part by part, then their outline points, and the tests run on the moved
+    /// points. Allocation-free.
+    pub(crate) fn facing(
         self,
         camera_origin_obj: [f32; 3],
-    ) -> impl Iterator<Item = (&'a EdgePoint, f32)> + 'a {
-        let (model, contour) = match self {
-            Self::Edges(model) => (model, None),
-            Self::EdgesAndContour(model, contour) => (model, Some(contour)),
+    ) -> impl Iterator<Item = (EdgePoint, f32)> + 'a {
+        let (model, contour, parts) = match self {
+            Self::Edges(model) => (Some(model), None, None),
+            Self::EdgesAndContour(model, contour) => (Some(model), Some(contour), None),
+            Self::Parts(parts, poses) => (None, None, Some((parts, poses))),
         };
         let edges = model
-            .points
-            .iter()
+            .into_iter()
+            .flat_map(|model| &model.points)
             .filter(move |pt| pt.is_facing_camera(camera_origin_obj))
-            .map(|pt| (pt, 1.0));
+            .map(|pt| (*pt, 1.0));
         let outline = contour
             .into_iter()
             .flat_map(move |contour| contour.silhouette_points(camera_origin_obj))
+            .map(|pt| (*pt, OUTLINE_WEIGHT));
+        // `ArticulatedModel::new` guarantees that the part count fits a u32 tag.
+        let placed = move |pick: fn(&ArticulatedPart) -> &[EdgePoint]| {
+            parts.into_iter().flat_map(move |(parts, poses)| {
+                parts
+                    .iter()
+                    .zip(poses)
+                    .zip(0_u32..)
+                    .flat_map(move |((part, pose), tag)| {
+                        pick(part).iter().map(move |pt| moved_point(pt, pose, tag))
+                    })
+            })
+        };
+        let part_edges = placed(|part| &part.edges.points)
+            .filter(move |pt| pt.is_facing_camera(camera_origin_obj))
+            .map(|pt| (pt, 1.0));
+        let part_outline = placed(|part| &part.contour.points)
+            .filter(move |pt| is_silhouette(pt, camera_origin_obj))
             .map(|pt| (pt, OUTLINE_WEIGHT));
-        edges.chain(outline)
+        edges.chain(part_edges).chain(outline).chain(part_outline)
     }
 }
 
-/// Shared body of the Edge-ICP entry points; validates the inputs, then runs the pyramid.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal mirror of the public entry points' parameter lists"
-)]
-fn refine_with_source(
-    source: PointSource<'_>,
-    gray_image: &[u8],
-    width: usize,
-    height: usize,
+/// A borrowed single-channel 8-bit image.
+#[derive(Clone, Copy)]
+pub(crate) struct GrayImage<'a> {
+    /// Row-major pixels, at least `width * height` of them.
+    pub(crate) pixels: &'a [u8],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+}
+
+/// A model aligned by [`align`]: the pyramid, the cost guards and the statistics are shared,
+/// the state and the level solver are the model's.
+pub(crate) trait Aligner {
+    /// What the solver moves (a pose, or a pose and joint angles).
+    type State: Clone;
+
+    /// `true` when there is no point to match at all.
+    fn is_empty(&self) -> bool;
+
+    /// The object-to-camera pose of `state`.
+    fn pose(state: &Self::State) -> Pose6D;
+
+    /// Robust cost of `state` with the loss of `params` (see [`eval_robust_cost`]).
+    fn cost(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &Self::State,
+        params: &LevelParams,
+    ) -> Result<f32, PoseError>;
+
+    /// Runs one pyramid level from `state`, which it updates.
+    fn run_level(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &mut Self::State,
+        params: LevelParams,
+    ) -> Result<LevelStats, PoseError>;
+
+    /// Inlier statistics of `state` (see [`measure_level_stats`]).
+    fn stats(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &Self::State,
+        max_residual: f32,
+    ) -> Result<LevelStats, PoseError>;
+}
+
+/// The rigid Edge-ICP model: one pose, the points of one [`PointSource`].
+struct Rigid<'a>(PointSource<'a>);
+
+impl Aligner for Rigid<'_> {
+    type State = Pose6D;
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn pose(state: &Pose6D) -> Pose6D {
+        *state
+    }
+
+    fn cost(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &Pose6D,
+        params: &LevelParams,
+    ) -> Result<f32, PoseError> {
+        Ok(eval_robust_cost(self.0, dt, intrinsics, state, params))
+    }
+
+    fn run_level(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &mut Pose6D,
+        params: LevelParams,
+    ) -> Result<LevelStats, PoseError> {
+        run_level(self.0, dt, intrinsics, state, params)
+    }
+
+    fn stats(
+        &mut self,
+        dt: &DistanceFieldWorkspace,
+        intrinsics: &PinholeIntrinsics,
+        state: &Pose6D,
+        max_residual: f32,
+    ) -> Result<LevelStats, PoseError> {
+        Ok(measure_level_stats(
+            self.0,
+            dt,
+            intrinsics,
+            state,
+            max_residual,
+        ))
+    }
+}
+
+/// Shared body of the Edge-ICP entry points: validates the inputs, runs the coarse and fine
+/// levels, and never returns a state whose full-resolution robust cost is above that of
+/// `initial` (it returns `initial` itself then). Returns the final state and its report.
+pub(crate) fn align<A: Aligner>(
+    aligner: &mut A,
+    image: GrayImage<'_>,
     intrinsics: &PinholeIntrinsics,
-    initial_pose: Pose6D,
+    initial: A::State,
     config: &IcpConfig,
     workspace: &mut AlignerWorkspace,
-) -> Result<RefinedPose, PoseError> {
+) -> Result<(A::State, RefinedPose), PoseError> {
+    let GrayImage {
+        pixels: gray_image,
+        width,
+        height,
+    } = image;
     if !intrinsics.is_valid() {
         return Err(PoseError::InvalidIntrinsics);
     }
-    if source.is_empty() {
+    if aligner.is_empty() {
         return Err(PoseError::EmptyEdgeModel);
     }
     let expected = width.saturating_mul(height);
@@ -282,7 +423,7 @@ fn refine_with_source(
     } else {
         IcpConfig::default().max_residual_px
     };
-    let mut pose = initial_pose;
+    let mut state = initial.clone();
 
     // Coarse 2x pyramid pass widens the capture basin for larger initial perturbations.
     if config.coarse_iterations > 0 && width >= 64 && height >= 64 {
@@ -295,11 +436,10 @@ fn refine_with_source(
         );
         if coarse_edges > 0 {
             let coarse_k = intrinsics.scaled(hw as u32, hh as u32);
-            let _ = run_level(
-                source,
+            let _ = aligner.run_level(
                 &workspace.coarse_dt,
                 &coarse_k,
-                &mut pose,
+                &mut state,
                 LevelParams {
                     max_iters: config.coarse_iterations,
                     huber_delta: huber_delta_px * 0.75,
@@ -319,66 +459,32 @@ fn refine_with_source(
     if fine_edges == 0 {
         return Err(PoseError::NoVisibleEdges);
     }
+    let fine = LevelParams {
+        max_iters: config.fine_iterations,
+        huber_delta: huber_delta_px * 0.6,
+        max_residual: max_residual_px,
+        min_inliers: config.min_inliers,
+        use_cauchy: true,
+    };
+    let dt = &workspace.fine_dt;
 
-    let initial_robust_cost = eval_robust_cost(
-        source,
-        &workspace.fine_dt,
-        intrinsics,
-        &initial_pose,
-        huber_delta_px * 0.6,
-        max_residual_px,
-        true,
-    );
-    let coarse_robust_cost = eval_robust_cost(
-        source,
-        &workspace.fine_dt,
-        intrinsics,
-        &pose,
-        huber_delta_px * 0.6,
-        max_residual_px,
-        true,
-    );
+    let initial_robust_cost = aligner.cost(dt, intrinsics, &initial, &fine)?;
+    let coarse_robust_cost = aligner.cost(dt, intrinsics, &state, &fine)?;
     if coarse_robust_cost > initial_robust_cost {
-        pose = initial_pose;
+        state = initial.clone();
     }
 
-    let mut stats = run_level(
-        source,
-        &workspace.fine_dt,
-        intrinsics,
-        &mut pose,
-        LevelParams {
-            max_iters: config.fine_iterations,
-            huber_delta: huber_delta_px * 0.6,
-            max_residual: max_residual_px,
-            min_inliers: config.min_inliers,
-            use_cauchy: true,
-        },
-    )?;
+    let mut stats = aligner.run_level(dt, intrinsics, &mut state, fine)?;
 
-    let mut final_robust_cost = eval_robust_cost(
-        source,
-        &workspace.fine_dt,
-        intrinsics,
-        &pose,
-        huber_delta_px * 0.6,
-        max_residual_px,
-        true,
-    );
+    let mut final_robust_cost = aligner.cost(dt, intrinsics, &state, &fine)?;
     if final_robust_cost > initial_robust_cost {
-        pose = initial_pose;
-        stats = measure_level_stats(
-            source,
-            &workspace.fine_dt,
-            intrinsics,
-            &pose,
-            max_residual_px,
-        );
+        state = initial;
+        stats = aligner.stats(dt, intrinsics, &state, max_residual_px)?;
         final_robust_cost = initial_robust_cost;
     }
 
-    Ok(RefinedPose {
-        pose,
+    let refined = RefinedPose {
+        pose: A::pose(&state),
         mean_residual_px: stats.mean_residual_px,
         inlier_ratio: stats.inlier_ratio,
         inliers: stats.inliers,
@@ -386,23 +492,149 @@ fn refine_with_source(
             && stats.mean_residual_px < huber_delta_px * 2.0,
         initial_robust_cost,
         final_robust_cost,
-    })
+    };
+    Ok((state, refined))
 }
 
-struct LevelStats {
-    mean_residual_px: f32,
-    inlier_ratio: f32,
-    inliers: usize,
+/// Inlier statistics of one state at one level.
+pub(crate) struct LevelStats {
+    pub(crate) mean_residual_px: f32,
+    pub(crate) inlier_ratio: f32,
+    pub(crate) inliers: usize,
 }
 
 /// Robust-loss settings of one pyramid level of the Edge-ICP solver.
 #[derive(Clone, Copy)]
-struct LevelParams {
-    max_iters: usize,
-    huber_delta: f32,
-    max_residual: f32,
-    min_inliers: usize,
-    use_cauchy: bool,
+pub(crate) struct LevelParams {
+    pub(crate) max_iters: usize,
+    pub(crate) huber_delta: f32,
+    pub(crate) max_residual: f32,
+    pub(crate) min_inliers: usize,
+    pub(crate) use_cauchy: bool,
+}
+
+/// Points closer to the camera plane than this (in metres, camera frame) are not matched.
+const MIN_DEPTH: f32 = 0.02;
+
+/// Gauss-Newton steps shorter than this end a level.
+pub(crate) const STEP_TOLERANCE: f32 = 1e-5;
+
+/// The distance-field sample `(dist, du, dv)` under the camera-frame point `pc`, or `None` when
+/// `pc` is within [`MIN_DEPTH`] of the camera plane or projects outside the distance field.
+#[inline]
+pub(crate) fn sample_at(
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pc: [f32; 3],
+) -> Option<(f32, f32, f32)> {
+    if pc[2] <= MIN_DEPTH {
+        return None;
+    }
+    let uv = intrinsics.project(pc)?;
+    dt.sample_dist_and_grad(uv[0], uv[1])
+}
+
+/// What one model point contributes to a Gauss-Newton iteration.
+pub(crate) enum Contribution {
+    /// Too close to the camera plane, or outside the image: not counted at all.
+    Hidden,
+    /// Visible, but farther than `max_residual` from any image edge: counted as visible only.
+    Outlier,
+    /// An inlier on a flat stretch of the distance field (gradient below `1e-4`): counted, but
+    /// it adds no row.
+    Flat,
+    /// An inlier that adds one row: residual `dist`, its derivative `jacobian` with respect to a
+    /// left-multiplied twist `[wx, wy, wz, vx, vy, vz]` of the pose, and IRLS weight `weight`.
+    Row {
+        dist: f32,
+        jacobian: Vector6<f32>,
+        weight: f32,
+    },
+}
+
+impl Contribution {
+    /// `true` unless the point is [`Contribution::Hidden`].
+    pub(crate) fn is_visible(&self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    /// `true` for [`Contribution::Flat`] and [`Contribution::Row`].
+    pub(crate) fn is_inlier(&self) -> bool {
+        matches!(self, Self::Flat | Self::Row { .. })
+    }
+}
+
+/// The contribution of the object-frame point `pt` (weight scale `scale`) at `pose`: the
+/// distance-field residual, its pose Jacobian and its robust and orientation weight.
+pub(crate) fn contribution(
+    dt: &DistanceFieldWorkspace,
+    intrinsics: &PinholeIntrinsics,
+    pose: &Pose6D,
+    pt: &EdgePoint,
+    scale: f32,
+    params: &LevelParams,
+) -> Contribution {
+    let pc = pose.transform_point(pt.pos);
+    let Some((dist, du, dv)) = sample_at(dt, intrinsics, pc) else {
+        return Contribution::Hidden;
+    };
+    if dist > params.max_residual {
+        return Contribution::Outlier;
+    }
+
+    // Skip flat stationary points in the distance field (exact ridge or zero-grad plateau).
+    let g_norm = grad_norm(du, dv);
+    if g_norm < 1e-4 {
+        return Contribution::Flat;
+    }
+
+    let dir_c = pose.transform_vector(pt.dir);
+    let Some([j_u, j_v]) = intrinsics.projection_jacobian(pc) else {
+        return Contribution::Outlier;
+    };
+    let tangent = projected_tangent(&j_u, &j_v, dir_c);
+    let weight = robust_weight(dist, params.huber_delta, params.use_cauchy)
+        * orientation_weight([du, dv], g_norm, tangent)
+        * scale;
+
+    // Chain rule: J_d = du * J_u + dv * J_v (1x6).
+    Contribution::Row {
+        dist,
+        jacobian: j_u * du + j_v * dv,
+        weight,
+    }
+}
+
+/// Levenberg-Marquardt damping schedule shared by the Edge-ICP solvers.
+pub(crate) struct Damping {
+    lambda: f32,
+}
+
+impl Damping {
+    /// The starting damping of every level.
+    pub(crate) fn new() -> Self {
+        Self { lambda: 1e-2 }
+    }
+
+    /// What is added to the diagonal entry `h` of the normal matrix.
+    pub(crate) fn increment(&self, h: f32) -> f32 {
+        self.lambda * h.max(1e-4) + 1e-5
+    }
+
+    /// The damped matrix could not be factorized.
+    pub(crate) fn failed(&mut self) {
+        self.lambda *= 10.0;
+    }
+
+    /// A step was accepted.
+    pub(crate) fn accepted(&mut self) {
+        self.lambda = (self.lambda * 0.4).max(1e-5);
+    }
+
+    /// A step was rejected.
+    pub(crate) fn rejected(&mut self) {
+        self.lambda = (self.lambda * 5.0).min(1e5);
+    }
 }
 
 fn run_level(
@@ -412,106 +644,58 @@ fn run_level(
     pose: &mut Pose6D,
     params: LevelParams,
 ) -> Result<LevelStats, PoseError> {
-    let LevelParams {
-        max_iters,
-        huber_delta,
-        max_residual,
-        min_inliers,
-        use_cauchy,
-    } = params;
-    let mut lambda = 1e-2_f32;
-    for _ in 0..max_iters {
+    let mut damping = Damping::new();
+    for _ in 0..params.max_iters {
         let cam_obj = pose.camera_origin_in_object();
         let mut h = Matrix6::<f32>::zeros();
         let mut g = Vector6::<f32>::zeros();
         let mut total_visible = 0usize;
         let mut inliers = 0usize;
-        let cur_cost = eval_robust_cost(
-            source,
-            dt,
-            intrinsics,
-            pose,
-            huber_delta,
-            max_residual,
-            use_cauchy,
-        );
+        let cur_cost = eval_robust_cost(source, dt, intrinsics, pose, &params);
 
         for (pt, scale) in source.facing(cam_obj) {
-            let pc = pose.transform_point(pt.pos);
-            if pc[2] <= 0.02 {
-                continue;
+            let c = contribution(dt, intrinsics, pose, &pt, scale, &params);
+            total_visible += usize::from(c.is_visible());
+            inliers += usize::from(c.is_inlier());
+            if let Contribution::Row {
+                dist,
+                jacobian: j,
+                weight: w,
+            } = c
+            {
+                h += (j * j.transpose()) * w;
+                g += j * (w * dist);
             }
-            let Some(uv) = intrinsics.project(pc) else {
-                continue;
-            };
-            let Some((dist, du, dv)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
-                continue;
-            };
-            total_visible += 1;
-            if dist > max_residual {
-                continue;
-            }
-
-            // Skip flat stationary points in the distance field (exact ridge or zero-grad plateau).
-            let g_norm = grad_norm(du, dv);
-            if g_norm < 1e-4 {
-                inliers += 1;
-                continue;
-            }
-
-            let dir_c = pose.transform_vector(pt.dir);
-            let Some([j_u, j_v]) = intrinsics.projection_jacobian(pc) else {
-                continue;
-            };
-            let tangent = projected_tangent(&j_u, &j_v, dir_c);
-            let w = robust_weight(dist, huber_delta, use_cauchy)
-                * orientation_weight([du, dv], g_norm, tangent)
-                * scale;
-
-            // Chain rule: J_d = du * J_u + dv * J_v (1x6).
-            let j = j_u * du + j_v * dv;
-
-            h += (j * j.transpose()) * w;
-            g += j * (w * dist);
-            inliers += 1;
         }
 
         if total_visible == 0 {
             return Err(PoseError::NoVisibleEdges);
         }
 
-        if inliers < min_inliers {
+        if inliers < params.min_inliers {
             break;
         }
 
         let mut damped = h;
         for d in 0..6 {
-            damped[(d, d)] += lambda * h[(d, d)].max(1e-4) + 1e-5;
+            damped[(d, d)] += damping.increment(h[(d, d)]);
         }
         let Some(chol) = damped.cholesky() else {
-            lambda *= 10.0;
+            damping.failed();
             continue;
         };
         let step = -chol.solve(&g);
-        if step.norm() < 1e-5 {
+        if step.norm() < STEP_TOLERANCE {
             break;
         }
 
         let candidate = pose.apply_left_twist(&step);
-        let cand_cost = eval_robust_cost(
-            source,
-            dt,
-            intrinsics,
-            &candidate,
-            huber_delta,
-            max_residual,
-            use_cauchy,
-        );
+        let cand_cost = eval_robust_cost(source, dt, intrinsics, &candidate, &params);
         if cand_cost <= cur_cost {
             *pose = candidate;
-            lambda = (lambda * 0.4).max(1e-5);
+            damping.accepted();
         } else {
-            lambda = (lambda * 5.0).min(1e5);
+            damping.rejected();
         }
     }
 
@@ -521,11 +705,11 @@ fn run_level(
         dt,
         intrinsics,
         pose,
-        max_residual,
+        params.max_residual,
     ))
 }
 
-fn measure_level_stats(
+pub(crate) fn measure_level_stats(
     source: PointSource<'_>,
     dt: &DistanceFieldWorkspace,
     intrinsics: &PinholeIntrinsics,
@@ -537,14 +721,8 @@ fn measure_level_stats(
     let mut inliers = 0usize;
     let mut sum_res = 0.0_f32;
     for (point, _) in source.facing(cam_obj) {
-        let pc = pose.transform_point(point.pos);
-        if pc[2] <= 0.02 {
-            continue;
-        }
-        let Some(uv) = intrinsics.project(pc) else {
-            continue;
-        };
-        let Some((distance, _, _)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
+        let Some((distance, _, _)) = sample_at(dt, intrinsics, pose.transform_point(point.pos))
+        else {
             continue;
         };
         total_visible += 1;
@@ -627,30 +805,23 @@ fn robust_cost(r: f32, delta: f32, use_cauchy: bool) -> f32 {
     }
 }
 
-fn eval_robust_cost(
+/// Robust cost of `source` at `pose`: over the points [`PointSource::facing`] yields, the
+/// robust loss of each one's distance (clamped to `max_residual`) times its weight scale.
+pub(crate) fn eval_robust_cost(
     source: PointSource<'_>,
     dt: &DistanceFieldWorkspace,
     intrinsics: &PinholeIntrinsics,
     pose: &Pose6D,
-    huber_delta: f32,
-    max_residual: f32,
-    use_cauchy: bool,
+    params: &LevelParams,
 ) -> f32 {
     let cam_obj = pose.camera_origin_in_object();
     let mut cost = 0.0_f32;
     for (pt, scale) in source.facing(cam_obj) {
-        let pc = pose.transform_point(pt.pos);
-        if pc[2] <= 0.02 {
-            continue;
-        }
-        let Some(uv) = intrinsics.project(pc) else {
+        let Some((dist, _, _)) = sample_at(dt, intrinsics, pose.transform_point(pt.pos)) else {
             continue;
         };
-        let Some((dist, _, _)) = dt.sample_dist_and_grad(uv[0], uv[1]) else {
-            continue;
-        };
-        let clamped = dist.min(max_residual);
-        cost += robust_cost(clamped, huber_delta, use_cauchy) * scale;
+        let clamped = dist.min(params.max_residual);
+        cost += robust_cost(clamped, params.huber_delta, params.use_cauchy) * scale;
     }
     cost
 }
