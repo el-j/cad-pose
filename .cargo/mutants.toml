@@ -66,7 +66,13 @@ exclude_re = [
   '^src/edge_model\.rs:155:28: replace < with <= in collect_edge_records',
   # Equivalent: with no kept segment the sampling loop is empty; with max_points == 0 the budget
   # check breaks before the first push. Both return an empty model either way.
-  '^src/edge_model\.rs:207:28: replace \|\| with && in sample_segments',
+  '^src/edge_model\.rs:239:28: replace \|\| with && in sample_segments',
+
+  # --- contour.rs ----------------------------------------------------------------------------
+  # Equivalent: with exactly as many interior edges as points, the stride branch (`>=`) puts one
+  # midpoint on every edge (index floor(k * E / E) = k); the other branch does the same, since
+  # either every ceil count is 1 or share_out has no extra point to give.
+  '^src/contour\.rs:148:14: replace > with >= in sample_within_budget',
 
   # --- object_detection.rs -------------------------------------------------------------------
   # Equivalent: with zero inliers the count ratio is 0, every other ratio is clamped to [0, 1]

@@ -197,42 +197,57 @@ pub(crate) fn kept_segment(
     })
 }
 
-/// Samples segment midpoints at `sample_spacing`, widening the spacing so at most `max_points`
-/// points are produced. Segments are sampled in order until the budget is spent.
-pub(crate) fn sample_segments(
-    segments: Vec<KeptSegment>,
+/// Returns the sample spacing actually used: `sample_spacing`, widened so that the summed length
+/// of `segments` divided by the spacing does not exceed `max_points`, and at least `1e-5`.
+pub(crate) fn adapted_spacing(
+    segments: &[KeptSegment],
+    sample_spacing: f32,
+    max_points: usize,
+) -> f32 {
+    let total_length: f32 = segments.iter().map(|seg| seg.len).sum();
+    let min_spacing = total_length / (max_points as f32);
+    sample_spacing.max(min_spacing).max(1e-5)
+}
+
+/// Number of samples on a segment of length `len` at `spacing` (at least one).
+pub(crate) fn sample_count(len: f32, spacing: f32) -> usize {
+    ((len / spacing).ceil() as usize).max(1)
+}
+
+/// Sample `s` of `steps` evenly spaced midpoints on `seg` (corners are never sampled twice).
+pub(crate) fn segment_sample(seg: &KeptSegment, s: usize, steps: usize) -> EdgePoint {
+    let diff = seg.b - seg.a;
+    let dir = diff / seg.len;
+    let t = (s as f32 + 0.5) / (steps as f32);
+    let p = seg.a + diff * t;
+    EdgePoint {
+        pos: [p.x, p.y, p.z],
+        dir: [dir.x, dir.y, dir.z],
+        normal_a: [seg.normal_a.x, seg.normal_a.y, seg.normal_a.z],
+        normal_b: seg.normal_b.map(|n| [n.x, n.y, n.z]),
+        tag: seg.tag,
+    }
+}
+
+/// Samples segment midpoints at the [`adapted_spacing`], in segment order, and stops once
+/// `max_points` points exist (later segments are then dropped).
+fn sample_segments(
+    segments: &[KeptSegment],
     sample_spacing: f32,
     max_points: usize,
 ) -> Vec<EdgePoint> {
     if segments.is_empty() || max_points == 0 {
         return Vec::new();
     }
-
-    // Adapt spacing upward if the mesh has many edges so we respect `max_points`.
-    let total_length: f32 = segments.iter().map(|seg| seg.len).sum();
-    let min_spacing = total_length / (max_points as f32);
-    let spacing = sample_spacing.max(min_spacing).max(1e-5);
-
+    let spacing = adapted_spacing(segments, sample_spacing, max_points);
     let mut points = Vec::with_capacity(max_points.min(segments.len() * 4));
     for seg in segments {
-        let diff = seg.b - seg.a;
-        let len = seg.len;
-        let dir = diff / len;
-        let steps = ((len / spacing).ceil() as usize).max(1);
+        let steps = sample_count(seg.len, spacing);
         for s in 0..steps {
             if points.len() >= max_points {
                 break;
             }
-            // Sample segment midpoints so corners aren't double-counted.
-            let t = (s as f32 + 0.5) / (steps as f32);
-            let p = seg.a + diff * t;
-            points.push(EdgePoint {
-                pos: [p.x, p.y, p.z],
-                dir: [dir.x, dir.y, dir.z],
-                normal_a: [seg.normal_a.x, seg.normal_a.y, seg.normal_a.z],
-                normal_b: seg.normal_b.map(|n| [n.x, n.y, n.z]),
-                tag: seg.tag,
-            });
+            points.push(segment_sample(seg, s, steps));
         }
         if points.len() >= max_points {
             break;
@@ -282,7 +297,7 @@ impl EdgeModel {
         }
 
         Self {
-            points: sample_segments(kept_segments, sample_spacing, max_points),
+            points: sample_segments(&kept_segments, sample_spacing, max_points),
         }
     }
 

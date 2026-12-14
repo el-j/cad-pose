@@ -7,8 +7,8 @@
 //! opposite sides of the camera.
 
 use crate::edge_model::{
-    EdgePoint, KeptSegment, cap_max_points, collect_edge_records, kept_segment, sample_segments,
-    sanitize_sample_spacing,
+    EdgePoint, KeptSegment, adapted_spacing, cap_max_points, collect_edge_records, kept_segment,
+    sample_count, sanitize_sample_spacing, segment_sample,
 };
 
 #[cfg(feature = "serde")]
@@ -21,8 +21,11 @@ pub struct ContourConfig {
     /// Target spacing between sampled points along edges (in mesh units, e.g., `0.01` = 10 mm).
     /// Non-positive and non-finite values use the default. Default: `0.01`.
     pub sample_spacing: f32,
-    /// Maximum number of sampled points to retain; the spacing widens so the whole mesh fits.
-    /// Values above `1 << 20` are capped. Default: `4000`.
+    /// Maximum number of sampled points to retain. Values above `1 << 20` are capped.
+    /// Default: `4000`.
+    ///
+    /// The budget is spread over the whole mesh, never spent on a prefix of it; see
+    /// [`ContourModel::from_triangles`] for the exact rule.
     pub max_points: usize,
 }
 
@@ -39,9 +42,11 @@ impl Default for ContourConfig {
 ///
 /// Every point has `normal_b == Some(..)`: only edges shared by exactly two valid triangles are
 /// sampled. Open boundary edges belong to [`EdgeModel`](crate::EdgeModel), and non-manifold
-/// edges (three or more triangles) have no well-defined outline and are skipped. Points are
-/// sampled with the same midpoint rule and spacing adaptation as `EdgeModel`, so both models
-/// agree on shared edges.
+/// edges (three or more triangles) have no well-defined outline and are skipped. An edge whose
+/// two sides use different vertex indices (for example vertices duplicated along a hard edge for
+/// split normals) is two boundary edges to the mesh, so it is not part of this model either.
+/// While `max_points` is not reached, points are sampled with the same midpoint rule and spacing
+/// adaptation as `EdgeModel`, so both models agree on shared edges.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ContourModel {
@@ -52,9 +57,19 @@ pub struct ContourModel {
 impl ContourModel {
     /// Samples every interior edge of an indexed triangle mesh.
     ///
-    /// Triangles with an out-of-range index or a (near-)zero area are ignored. The result is
-    /// deterministic: the same mesh and configuration always give the same points in the same
-    /// order, including which points survive when `max_points` truncates.
+    /// Triangles with an out-of-range index or a (near-)zero area are ignored. Interior edges are
+    /// taken in order of their vertex indices `(a, b)`, `a < b`, and each is sampled at evenly
+    /// spaced midpoints, so the result is deterministic.
+    ///
+    /// Point budget (`max_points`, after capping), with `E` interior edges:
+    /// - If sampling every edge as `EdgeModel` does (spacing widened to total length /
+    ///   `max_points`, at least one point per edge) fits the budget, that is the result.
+    /// - Otherwise, if `E <= max_points`, every edge keeps at least one point and the remaining
+    ///   `max_points - E` points are shared out in proportion to edge length (largest remainders
+    ///   first, ties to the earlier edge). Exactly `max_points` points result.
+    /// - Otherwise (`E > max_points`, a dense mesh), the edges at sorted positions
+    ///   `floor(k * E / max_points)` for `k` in `0..max_points` get one midpoint each: an even
+    ///   stride over the whole edge list, not a prefix of it. Exactly `max_points` points result.
     #[must_use]
     pub fn from_triangles(
         vertices: &[[f32; 3]],
@@ -70,7 +85,7 @@ impl ContourModel {
             .filter_map(|rec| kept_segment(vertices, rec, 0))
             .collect();
         Self {
-            points: sample_segments(segments, sample_spacing, max_points),
+            points: sample_within_budget(&segments, sample_spacing, max_points),
         }
     }
 
@@ -81,6 +96,10 @@ impl ContourModel {
     /// `dot(n, camera - pos)` is positive for one normal and not positive for the other. A face
     /// seen exactly edge-on (dot product zero) does not face the camera. Points without a second
     /// normal are never returned.
+    ///
+    /// The face normals are the stored ones, oriented by triangle winding, so the mesh is assumed
+    /// to be consistently wound. There is no occlusion test: an outline edge hidden behind another
+    /// part of the mesh is still returned.
     pub fn silhouette_points(
         &self,
         camera_origin_obj: [f32; 3],
@@ -115,4 +134,65 @@ fn is_silhouette(p: &EdgePoint, camera: [f32; 3]) -> bool {
     ];
     let faces = |n: [f32; 3]| n[0] * view[0] + n[1] * view[1] + n[2] * view[2] > 0.0;
     faces(p.normal_a) != faces(normal_b)
+}
+
+/// Samples `segments` within `max_points` (see [`ContourModel::from_triangles`] for the rule).
+fn sample_within_budget(
+    segments: &[KeptSegment],
+    sample_spacing: f32,
+    max_points: usize,
+) -> Vec<EdgePoint> {
+    // No guard for empty input or a zero budget is needed: with no segments nothing is sampled,
+    // and with `max_points == 0` any segment takes the stride branch over an empty range.
+    let edges = segments.len();
+    if edges > max_points {
+        return (0..max_points)
+            .map(|k| segment_sample(&segments[stride_index(k, edges, max_points)], 0, 1))
+            .collect();
+    }
+    let spacing = adapted_spacing(segments, sample_spacing, max_points);
+    let mut steps: Vec<usize> = segments
+        .iter()
+        .map(|seg| sample_count(seg.len, spacing))
+        .collect();
+    if steps.iter().sum::<usize>() > max_points {
+        steps = share_out(segments, max_points);
+    }
+    let mut points = Vec::with_capacity(steps.iter().sum());
+    for (seg, &n) in segments.iter().zip(&steps) {
+        points.extend((0..n).map(|s| segment_sample(seg, s, n)));
+    }
+    points
+}
+
+/// Position `floor(k * edges / budget)` of the `k`-th of `budget` evenly strided edges.
+fn stride_index(k: usize, edges: usize, budget: usize) -> usize {
+    // u128 so the product cannot overflow; the quotient is below `edges`.
+    (k as u128 * edges as u128 / budget as u128) as usize
+}
+
+/// Points per segment when every segment gets one and the other `budget - segments.len()` are
+/// shared out by length with the largest-remainder method. Requires
+/// `segments.len() <= budget`; the counts add up to exactly `budget`.
+fn share_out(segments: &[KeptSegment], budget: usize) -> Vec<usize> {
+    let extra = (budget - segments.len()) as f64;
+    let total: f64 = segments.iter().map(|seg| f64::from(seg.len)).sum();
+    let shares: Vec<f64> = segments
+        .iter()
+        .map(|seg| f64::from(seg.len) * extra / total)
+        .collect();
+    // In f64 the shares add up to `extra` within a relative error of about n * 2^-52 with
+    // n, extra <= 2^20, far below 1, so the floors never add up to more than `extra` and the
+    // remaining count is at most the number of segments.
+    let mut steps: Vec<usize> = shares.iter().map(|s| 1 + s.floor() as usize).collect();
+    let used: usize = steps.iter().sum();
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by(|&i, &j| {
+        let (fi, fj) = (shares[i] - shares[i].floor(), shares[j] - shares[j].floor());
+        fj.total_cmp(&fi).then(i.cmp(&j))
+    });
+    for &i in order.iter().take(budget.saturating_sub(used)) {
+        steps[i] += 1;
+    }
+    steps
 }
