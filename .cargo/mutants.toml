@@ -116,4 +116,73 @@ exclude_re = [
   '^src/quad\.rs:679:50: replace \* with / in max_area_quad',
   # Accepted residual: two fitted edge lines whose determinant is exactly 1e-6 in magnitude.
   '^src/quad\.rs:728:22: replace < with <= in refine_quad_edges',
+
+  # --- icp.rs --------------------------------------------------------------------------------
+  # Equivalent: with coarse_iterations == 0 the coarse run_level does no iteration and its
+  # statistics are discarded, so running it (`>= 0`) changes nothing.
+  '^src/icp\.rs:165:33: replace > with >= in refine_edge_icp_with_config',
+  # Equivalent: with no coarse edge every distance is "infinite" (beyond max_residual), so the
+  # coarse level finds no inlier and never moves the pose; its result is discarded.
+  '^src/icp\.rs:173:25: replace > with >= in refine_edge_icp_with_config',
+  # Accepted residual (tuning constant): the coarse-level Huber scale `0.75 * huber_delta`. All
+  # points share one robust weight in every constructible fixture, and the damped normal
+  # equations are (almost) invariant to a common weight, so no exact-value test separates it.
+  '^src/icp\.rs:182:49: replace \* with (\+|/) in refine_edge_icp_with_config',
+  # Accepted residual (tuning constant): the Cauchy scale `0.6 * huber_delta` of the cost that
+  # judges the coarse pose. A wrong scale only changes the keep-or-revert decision when the coarse
+  # pose is better under one scale and worse under the other, which no constructible step-edge
+  # fixture produces (the coarse pass either does not move or lands within 0.5 px of the edge).
+  '^src/icp\.rs:214:24: replace \* with (\+|/) in refine_edge_icp_with_config',
+  # Accepted residual: `coarse cost > initial cost` vs `>=` / `==` only differs on an exact f32
+  # tie between two robust costs with a moved pose, or (for `==`) when the coarse pass makes the
+  # fine cost worse; the final `final > initial` guard then restores the initial pose anyway.
+  '^src/icp\.rs:218:27: replace > with (==|>=) in refine_edge_icp_with_config',
+  # Accepted residual: the fine level accepts only steps that do not increase this same cost,
+  # so `final > initial` cannot hold; `>=` / `==` differ only on an exact cost tie with a moved
+  # pose (a safety net kept for future changes, not reachable by a constructible fixture).
+  '^src/icp\.rs:245:26: replace > with (==|>=) in refine_edge_icp_with_config',
+  # Accepted residual (heuristic weights): the soft orientation weight
+  # `max(1 - 0.65 |cos|, 0.15)` and the Cauchy weight only re-balance points against each other.
+  # The convergence tests still reach the true pose under these mutants, and no fixture pins the
+  # intermediate weights exactly.
+  '^src/icp\.rs:336:40: replace \* with / in run_level',
+  '^src/icp\.rs:348:(40|49): replace (\+|\*) with (-|\+|/) in run_level',
+  '^src/icp\.rs:349:29: replace \* with (\+|/) in run_level',
+  '^src/icp\.rs:349:69: replace \* with \+ in run_level',
+  '^src/icp\.rs:351:38: replace > with >= in run_level',
+  '^src/icp\.rs:352:64: replace \* with \+ in run_level',
+  '^src/icp\.rs:364:29: replace / with % in run_level',
+  # Accepted residual: `g_norm < 1e-4` on a distance-field gradient. A gradient below 1e-4 but
+  # not exactly 0 contributes a negligible row either way; the exact value is never produced.
+  '^src/icp\.rs:337:23: replace < with (==|<=) in run_level',
+  # Equivalent in practice: the damped matrix is H (a sum of outer products, positive
+  # semi-definite) plus a strictly positive diagonal, so the Cholesky factorization does not fail
+  # and the `lambda *= 10` recovery path is never taken.
+  '^src/icp\.rs:389:20: replace \*= with (\+=|/=) in run_level',
+  # Accepted residual: the `step.norm() < 1e-5` early exit. Continuing with steps below 1e-5
+  # changes the pose by less than any test tolerance; an exactly 1e-5 step is never produced.
+  '^src/icp\.rs:393:24: replace < with (==|<=) in run_level',
+
+  # --- session.rs ----------------------------------------------------------------------------
+  # Equivalent: a frame only reports Tracking after a valid-intrinsics update (so the intrinsics
+  # check is redundant there), and a non-finite u or v gives a NaN ray, which fails every
+  # `abs() > 1e-5` / `t > 0.02` test below, so no hit is produced either way.
+  '^src/session\.rs:(282|283):13: replace \|\| with && in ArFrame::hit_test',
+  # Accepted residual: exact float boundaries of the hit tests (ray parallel to within exactly
+  # 1e-5, or a hit exactly 0.02 m away).
+  '^src/session\.rs:(300|321|362):(26|28): replace > with >= in ArFrame::hit_test',
+  '^src/session\.rs:(302|324|345):22: replace > with >= in ArFrame::hit_test',
+  # Equivalent: the fallback surface passes through the origin, so `origin - 0` and `origin + 0`
+  # are the same vector.
+  '^src/session\.rs:360:43: replace - with \+ in ArFrame::hit_test',
+  # Equivalent: anchors are only visible through ArFrame, and make_frame overwrites every
+  # anchor's tracking state before the frame is built, so the initial state is never observed.
+  '^src/session\.rs:589:45: replace && with \|\| in ArSession::create_anchor',
+
+  # --- vio.rs --------------------------------------------------------------------------------
+  # Accepted residual: early exits of the iterative solvers (`step.norm() < 1e-5` in the IRLS
+  # translation solve, `du^2 + dv^2 < 1e-4` in KLT). Iterating further moves the result by less
+  # than any tolerance; the exact threshold is never produced.
+  '^src/vio\.rs:437:24: replace < with == in solve_derotated_translation',
+  '^src/vio\.rs:557:15: replace \* with / in track_klt_level',
 ]

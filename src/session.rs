@@ -703,11 +703,12 @@ impl ArSession {
             if !marker_ambiguous {
                 self.failure_reason = TrackingFailureReason::BadState;
             }
+            // No selected quad here: selecting one locks the session above (detected quads have
+            // finite poses, since a NaN reprojection error fails the RMSE filter).
             return self.make_frame(FrameInputs {
                 timestamp_ns,
                 light_estimate,
                 detected_quads,
-                selected_quad,
                 marker_ambiguous,
                 ..FrameInputs::default()
             });

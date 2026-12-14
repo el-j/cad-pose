@@ -722,4 +722,78 @@ mod tests {
         let occupied = [[20.0, 20.0]];
         assert!(detect_corners_grid(&blank, 160, 120, 1, 1.0, &occupied).is_empty());
     }
+
+    /// Checkerboard of 8 px squares: strong corners everywhere.
+    fn checkerboard(width: usize, height: usize) -> Vec<u8> {
+        (0..width * height)
+            .map(|i| {
+                if ((i % width) / 8 + (i / width) / 8).is_multiple_of(2) {
+                    230
+                } else {
+                    20
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn optical_flow_needs_a_5_pixel_margin_at_the_start_and_the_end() {
+        let (w, h) = (64_usize, 48_usize);
+        let image = checkerboard(w, h);
+        let track = |p0: [f32; 2], p1: [f32; 2]| track_klt_level(&image, &image, w, h, p0, p1, 8);
+        // Identical frames: a start exactly on the 5 px margin stays put and is kept.
+        assert_eq!(track([5.0, 20.0], [5.0, 20.0]), Some([5.0, 20.0]));
+        assert_eq!(track([20.0, 5.0], [20.0, 5.0]), Some([20.0, 5.0]));
+        // A template inside the margin on any one side is refused, even with a good guess.
+        assert_eq!(track([4.5, 20.0], [12.0, 20.0]), None);
+        assert_eq!(track([20.0, 4.5], [20.0, 12.0]), None);
+        assert_eq!(track([w as f32 - 5.0, 20.0], [40.0, 20.0]), None);
+        assert_eq!(track([20.0, h as f32 - 5.0], [20.0, 30.0]), None);
+        // A template well inside the image whose first guess lies in the margin is refused at
+        // once, although a few iterations would bring the guess back to the template position.
+        assert_eq!(track([6.0, 22.0], [6.0, 22.0]), Some([6.0, 22.0]));
+        assert_eq!(track([6.0, 22.0], [4.0, 22.0]), None);
+        let right = w as f32 - 7.0;
+        assert_eq!(track([right, 22.0], [right, 22.0]), Some([right, 22.0]));
+        assert_eq!(track([right, 22.0], [right + 3.0, 22.0]), None);
+    }
+
+    #[test]
+    fn corner_grid_respects_its_size_floor_and_occupied_cells() {
+        // Width 24 is the smallest accepted, 23 is refused (height likewise).
+        assert!(!detect_corners_grid(&checkerboard(24, 40), 24, 40, 64, 1.0, &[]).is_empty());
+        assert!(detect_corners_grid(&checkerboard(23, 40), 23, 40, 64, 1.0, &[]).is_empty());
+        assert!(!detect_corners_grid(&checkerboard(40, 24), 40, 24, 64, 1.0, &[]).is_empty());
+        assert!(detect_corners_grid(&checkerboard(40, 23), 40, 23, 64, 1.0, &[]).is_empty());
+
+        // 160 x 120 in an 8 x 6 grid of 20 x 20 cells. An existing track at (70, 50) occupies
+        // cell (3, 2) only: exactly that cell gets no new corner.
+        let image = checkerboard(160, 120);
+        let cell = |p: &[f32; 2]| ((p[0] / 20.0) as usize, (p[1] / 20.0) as usize);
+        let all: Vec<_> = detect_corners_grid(&image, 160, 120, 64, 1.0, &[])
+            .iter()
+            .map(cell)
+            .collect();
+        assert!(all.contains(&(3, 2)) && all.contains(&(0, 2)), "{all:?}");
+        let rest: Vec<_> = detect_corners_grid(&image, 160, 120, 64, 1.0, &[[70.0, 50.0]])
+            .iter()
+            .map(cell)
+            .collect();
+        let mut expected = all.clone();
+        expected.retain(|c| *c != (3, 2));
+        assert_eq!(rest, expected);
+    }
+
+    #[test]
+    fn a_straight_diagonal_edge_is_not_a_corner() {
+        // Along a 45 degree step, gx == gy at every pixel, so the structure tensor is singular
+        // and its smaller eigenvalue is 0 (up to rounding, far below 0.1): no corner, whatever
+        // the edge contrast. Any bias in one gradient component (gy = 0.5 + d instead of 0.5 d)
+        // makes the tensor regular with a smaller eigenvalue of about 0.2 on the edge.
+        let (w, h) = (64_usize, 48_usize);
+        let image: Vec<u8> = (0..w * h)
+            .map(|i| if i % w + i / w < 50 { 20 } else { 230 })
+            .collect();
+        assert!(detect_corners_grid(&image, w, h, 64, 0.1, &[]).is_empty());
+    }
 }

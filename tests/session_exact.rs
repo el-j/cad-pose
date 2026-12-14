@@ -656,3 +656,276 @@ fn darkness_is_reported_and_expires_the_marker_lock_after_the_timeout() {
         TrackingFailureReason::InsufficientLight
     );
 }
+
+#[test]
+fn a_tilted_fiducial_quad_is_hit_at_the_exact_ray_plane_intersection() {
+    // A marker tilted 50 degrees away from the camera: the ray meets its plane at an angle, so
+    // the hit distance is (plane offset) / cos(angle) and not either factor alone.
+    let truth = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(50.0_f32.to_radians(), 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 0.4),
+    );
+    let half = 0.04_f32;
+    let corners: Vec<[f32; 2]> = [[-half, -half], [half, -half], [half, half], [-half, half]]
+        .iter()
+        .map(|c| {
+            camera()
+                .project(truth.transform_point([c[0], c[1], 0.0]))
+                .unwrap()
+        })
+        .collect();
+    let mut image = vec![210_u8; W * H];
+    for y in 0..H {
+        for x in 0..W {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let inside = (0..4).all(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]) >= 0.0
+            }) || (0..4).all(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]) <= 0.0
+            });
+            if inside {
+                image[y * W + x] = 20;
+            }
+        }
+    }
+    let mut session = ArSession::new(marker_config());
+    session.resume();
+    let frame = session.update(&image, W, H, 1, &camera());
+    assert_eq!(frame.camera().tracking_state(), TrackingState::Tracking);
+    let quad = frame.detected_quads()[0];
+    let centre = quad.center_px();
+    let hits = frame.hit_test(centre[0], centre[1]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].trackable, TrackableKind::FiducialQuad);
+
+    // Independent intersection with the detected marker plane, in camera coordinates.
+    let ray = Vector3::from(camera().unproject(centre)).normalize();
+    let normal = quad.pose.rotation * Vector3::z();
+    let distance = normal.dot(&quad.pose.translation) / normal.dot(&ray);
+    assert!(normal.dot(&ray).abs() < 0.8, "the view is really oblique");
+    assert!(
+        near(hits[0].distance, distance, 1e-4),
+        "{} vs {distance}",
+        hits[0].distance
+    );
+    let expected = frame.camera().pose().transform_point([
+        ray.x * distance,
+        ray.y * distance,
+        ray.z * distance,
+    ]);
+    let got = hits[0].hit_pose.translation;
+    assert!(
+        (got - Vector3::from(expected)).norm() < 1e-4,
+        "{got:?} vs {expected:?}"
+    );
+}
+
+#[test]
+fn the_cad_reference_plane_passes_through_the_model_centroid() {
+    // The flat model moved by (0.1, 0, 0.1): its centroid is (0.1, 0, 0.1). Seen from the camera
+    // origin (0, 0, -0.5) along the optical axis, the plane through the centroid facing the camera
+    // is hit after |c - o|^2 / (c - o).z = (0.01 + 0.36) / 0.6 m.
+    let shifted = EdgeModel {
+        points: flat_model()
+            .points
+            .iter()
+            .map(|p| point(p.pos[0] + 0.1, p.pos[1], p.pos[2] + 0.1))
+            .collect(),
+    };
+    let mut session = locked(plain_config(), Some(shifted), 0.5);
+    let frame = session.update(&bright(), W, H, 1, &camera());
+    let hits = frame.hit_test(160.0, 120.0);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].trackable, TrackableKind::CadModel);
+    assert!(
+        near(hits[0].distance, 0.37 / 0.6, 1e-5),
+        "{}",
+        hits[0].distance
+    );
+    let hit = hits[0].hit_pose.translation;
+    assert!(near(hit.z, 0.37 / 0.6 - 0.5, 1e-5), "{hit:?}");
+}
+
+#[test]
+fn imu_samples_reach_the_predicted_camera_and_frames_report_vio() {
+    let config = SessionConfig {
+        enable_vio: true,
+        ..plain_config()
+    };
+    let mut session = locked(config, None, 0.5);
+    // 50 ms at 1 rad/s about the optical axis (no accelerometer reading, so no gravity
+    // correction): the predicted object-to-camera rotation turns by -0.05 rad about z.
+    for (t, gyro) in [(0, [0.0, 0.0, 1.0]), (50_000_000, [0.0, 0.0, 1.0])] {
+        session.push_imu(cad_pose::ImuSample {
+            timestamp_ns: t,
+            gyro_rad_s: gyro,
+            accel_m_s2: [0.0; 3],
+        });
+    }
+    let predicted = session.predict_camera().object_to_camera();
+    let expected = UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.0, -0.05));
+    assert!(
+        predicted.rotation.angle_to(&expected) < 1e-6,
+        "{:?}",
+        predicted.rotation
+    );
+    // A tracked frame with VIO enabled carries the VIO telemetry.
+    let frame = session.update(&bright(), W, H, 60_000_000, &camera());
+    assert!(frame.vio_update().is_some());
+    let disabled = locked(plain_config(), None, 0.5).update(&bright(), W, H, 1, &camera());
+    assert!(disabled.vio_update().is_none());
+}
+
+#[test]
+fn the_point_cloud_samples_the_cad_model_with_a_step_of_len_over_64() {
+    let grid = |n: usize| EdgeModel {
+        points: (0..n).map(|i| point(i as f32 * 0.001, 0.0, 0.0)).collect(),
+    };
+    for (n, expected) in [(128, 64), (127, 127), (200, 67), (40, 40)] {
+        let mut session = locked(plain_config(), Some(grid(n)), 0.5);
+        let frame = session.update(&bright(), W, H, 7, &camera());
+        let cloud = frame.point_cloud();
+        assert_eq!(cloud.points.len(), expected, "{n} model points");
+        assert!(cloud.confidences.iter().all(|&c| c == 1.0));
+        assert_eq!(cloud.timestamp_ns, 7);
+        // Model points are used as they are, in the object frame.
+        let step = (n / 64).max(1);
+        assert_eq!(cloud.points[1], [step as f32 * 0.001, 0.0, 0.0]);
+    }
+}
+
+#[test]
+fn the_point_cloud_samples_a_detected_marker_on_its_exact_3_by_3_grid() {
+    // A non-square nominal size: x and y half-extents differ, so each axis is checked.
+    let config = SessionConfig {
+        quad_size_xy: [0.08, 0.06],
+        ..marker_config()
+    };
+    let mut session = ArSession::new(config);
+    session.resume();
+    let frame = session.update(&squares(&[(160.0, 120.0, 40.0)]), W, H, 1, &camera());
+    assert_eq!(frame.camera().tracking_state(), TrackingState::Tracking);
+    let cloud = frame.point_cloud();
+    assert_eq!(cloud.points.len(), 9);
+    assert!(cloud.confidences.iter().all(|&c| c == 0.95));
+    // The session pose is the marker pose, so the samples land back on the marker grid.
+    let mut k = 0;
+    for sy in [-1.0_f32, 0.0, 1.0] {
+        for sx in [-1.0_f32, 0.0, 1.0] {
+            let p = cloud.points[k];
+            assert!(
+                near(p[0], sx * 0.04, 1e-5) && near(p[1], sy * 0.03, 1e-5) && near(p[2], 0.0, 1e-5),
+                "{k}: {p:?}"
+            );
+            k += 1;
+        }
+    }
+}
+
+#[test]
+fn tracked_features_enter_the_point_cloud_at_the_object_depth() {
+    // Object 0.5 m straight ahead: every feature ray is scaled to z = 0.5 in the camera, which
+    // is z = 0 in the object frame, and x, y = ray * 0.5 stay inside the image frustum.
+    let config = SessionConfig {
+        enable_vio: true,
+        vio: cad_pose::VioConfig {
+            min_corner_score: 20.0,
+            ..cad_pose::VioConfig::default()
+        },
+        ..plain_config()
+    };
+    let mut session = locked(config, None, 0.5);
+    let mut image = vec![0_u8; W * H];
+    for y in 0..H {
+        for x in 0..W {
+            image[y * W + x] = if ((x / 10) + (y / 10)) % 2 == 0 {
+                200
+            } else {
+                40
+            };
+        }
+    }
+    let frame = session.update(&image, W, H, 1, &camera());
+    assert_eq!(frame.camera().tracking_state(), TrackingState::Tracking);
+    let cloud = frame.point_cloud();
+    assert!(cloud.points.len() >= 8, "{}", cloud.points.len());
+    assert!(cloud.confidences.iter().all(|&c| c == 0.8));
+    let (half_w, half_h) = (0.5 * 160.0 / 400.0, 0.5 * 120.0 / 400.0);
+    for p in &cloud.points {
+        assert!(near(p[2], 0.0, 1e-6), "{p:?}");
+        assert!(p[0].abs() <= half_w && p[1].abs() <= half_h, "{p:?}");
+    }
+    assert!(
+        cloud.points.iter().any(|p| p[0].abs() > 0.5 * half_w),
+        "features reach the outer half of the image"
+    );
+}
+
+#[test]
+fn dark_and_paused_frames_keep_their_timestamp() {
+    let mut session = locked(plain_config(), None, 0.5);
+    let dark = session.update(&vec![2_u8; W * H], W, H, 42, &camera());
+    assert_eq!(
+        dark.camera().tracking_failure_reason(),
+        TrackingFailureReason::InsufficientLight
+    );
+    assert_eq!(dark.timestamp_ns(), 42);
+    assert_eq!(dark.point_cloud().timestamp_ns, 42);
+    session.pause();
+    assert_eq!(
+        session
+            .update(&bright(), W, H, 43, &camera())
+            .timestamp_ns(),
+        43
+    );
+    let bad = PinholeIntrinsics::new(0.0, 400.0, 160.0, 120.0, W as u32, H as u32);
+    assert_eq!(session.update(&bright(), W, H, 44, &bad).timestamp_ns(), 44);
+    // Running but never locked.
+    let mut unlocked = ArSession::new(plain_config());
+    unlocked.resume();
+    let frame = unlocked.update(&bright(), W, H, 45, &camera());
+    assert_eq!(
+        frame.camera().tracking_failure_reason(),
+        TrackingFailureReason::BadState
+    );
+    assert_eq!(frame.timestamp_ns(), 45);
+}
+
+#[test]
+fn reconfiguring_restarts_vio_only_when_its_settings_change() {
+    let config = SessionConfig {
+        enable_vio: true,
+        ..plain_config()
+    };
+    let turned = |session: &mut ArSession| {
+        for t in [0, 50_000_000] {
+            session.push_imu(cad_pose::ImuSample {
+                timestamp_ns: t,
+                gyro_rad_s: [0.0, 0.0, 1.0],
+                accel_m_s2: [0.0; 3],
+            });
+        }
+    };
+    let rotation =
+        |session: &ArSession| session.predict_camera().object_to_camera().rotation.angle();
+    // Same VIO settings (only an unrelated flag changes): the IMU state is kept.
+    let mut session = locked(config, None, 0.5);
+    turned(&mut session);
+    assert!(near(rotation(&session), 0.05, 1e-6));
+    session.configure(SessionConfig {
+        enable_quad_detection: true,
+        ..config
+    });
+    assert!(near(rotation(&session), 0.05, 1e-6), "IMU state kept");
+    // Different VIO settings: a fresh tracker anchored at the locked pose (no rotation yet).
+    session.configure(SessionConfig {
+        vio: cad_pose::VioConfig {
+            max_features: 32,
+            ..config.vio
+        },
+        ..config
+    });
+    assert_eq!(rotation(&session), 0.0, "VIO restarted at the locked pose");
+}

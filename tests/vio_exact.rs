@@ -417,3 +417,106 @@ fn feature_budget_and_corner_threshold_are_respected() {
         }) >= some
     );
 }
+
+#[test]
+fn a_change_of_width_or_height_alone_restarts_tracking() {
+    let camera = camera();
+    for (w, h) in [(W, H - 8), (W - 8, H)] {
+        let mut tracker = tracker_at(1.0);
+        tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+        let resized: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| texture(x as f32 + 1.0, y as f32)))
+            .collect();
+        let restart = tracker.process_frame(&resized, w, h, &camera);
+        assert_eq!(restart.delta_translation, [0.0; 3], "{w}x{h}");
+        assert_eq!(
+            restart.tracked_features,
+            tracker.tracked_features_2d().len(),
+            "a restart reports the freshly detected corners"
+        );
+        assert!(restart.tracked_features > 0);
+    }
+}
+
+#[test]
+fn lost_features_are_replenished_in_their_now_empty_cells() {
+    // The right half of the second frame shows unrelated texture: tracks there are lost, and
+    // new corners are detected in those cells, so more features are kept than were tracked.
+    let camera = camera();
+    let mut tracker = tracker_at(1.0);
+    tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+    let mut second = frame([0.0, 0.0]);
+    for y in 0..H {
+        for x in W / 2..W {
+            second[y * W + x] = texture(x as f32 + 501.0, y as f32 + 307.0);
+        }
+    }
+    let update = tracker.process_frame(&second, W, H, &camera);
+    assert!(update.tracked_features > 0);
+    assert!(
+        tracker.tracked_features_2d().len() > update.tracked_features,
+        "{} kept vs {} tracked",
+        tracker.tracked_features_2d().len(),
+        update.tracked_features
+    );
+}
+
+/// The texture scaled by `scale` about the principal point (80, 60): a camera moving forward.
+fn zoomed(scale: f32) -> Vec<u8> {
+    let mut image = vec![0_u8; W * H];
+    for y in 0..H {
+        for x in 0..W {
+            let (u, v) = (x as f32 + 0.5 - 80.0, y as f32 + 0.5 - 60.0);
+            image[y * W + x] = texture(u / scale + 80.0 - 0.5, v / scale + 60.0 - 0.5);
+        }
+    }
+    image
+}
+
+#[test]
+fn forward_motion_is_recovered_as_depth_change_at_the_reference_depth() {
+    // Zooming by 1 + k means x1 = (1 + k) x_r, and x1 - x_r = -x1 tz / z_ref gives
+    // tz = -z_ref k / (1 + k): at 2 m a 2 % zoom is about 3.9 cm towards the object.
+    let camera = camera();
+    let mut tracker = tracker_at(2.0);
+    tracker.process_frame(&zoomed(1.0), W, H, &camera);
+    let update = tracker.process_frame(&zoomed(1.02), W, H, &camera);
+    assert!(update.tracked_features >= 15, "{}", update.tracked_features);
+    let [tx, ty, tz] = update.delta_translation;
+    let expected = -2.0 * 0.02 / 1.02;
+    assert!((tz - expected).abs() < 0.008, "tz {tz} vs {expected}");
+    assert!(tx.abs() < 0.004 && ty.abs() < 0.004, "{tx} {ty}");
+}
+
+#[test]
+fn an_8_pixel_shift_is_found_through_the_half_resolution_level() {
+    // 8 px is beyond what the 7 x 7 fine patch follows on its own (without the coarse level only
+    // about a dozen tracks survive and tx comes out near 6.4 px); with it, most tracks survive
+    // and the solved translation is dx / fx at 1 m.
+    let camera = camera();
+    let mut tracker = tracker_at(1.0);
+    tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+    let update = tracker.process_frame(&frame([8.0, 0.0]), W, H, &camera);
+    assert!(update.tracked_features >= 20, "{}", update.tracked_features);
+    let tx = update.delta_translation[0];
+    assert!((tx - 8.0 / 200.0).abs() < 0.0025, "tx {tx}");
+}
+
+#[test]
+fn a_tight_forward_backward_tolerance_still_keeps_consistent_tracks() {
+    // On a clean sub-pixel shift the forward and backward tracks agree to far below 0.5 px in
+    // both x and y, so even a 0.5 px tolerance keeps most of them.
+    let camera = camera();
+    let mut tracker = VisualInertialTracker::new(VioConfig {
+        min_corner_score: 20.0,
+        max_fb_error_px: 0.5,
+        ..VioConfig::default()
+    });
+    tracker.set_pose(Pose6D::from_parts(
+        UnitQuaternion::identity(),
+        Vector3::new(0.0, 0.0, 1.0),
+    ));
+    tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+    let update = tracker.process_frame(&frame([3.0, 1.5]), W, H, &camera);
+    assert!(update.tracked_features >= 20, "{}", update.tracked_features);
+}

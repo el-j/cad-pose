@@ -4,6 +4,7 @@
 use cad_pose::{
     DetectedKeypoint, MarkerlessAcceptance, MarkerlessConfig, ModelKeypoint, ObjectDetection,
     PinholeIntrinsics, Pose6D, PoseError, PoseGate, PoseGateConfig, solve_markerless_pose,
+    solve_markerless_pose_detailed,
 };
 use nalgebra::{UnitQuaternion, Vector3};
 
@@ -295,4 +296,70 @@ fn pose_gate_rejects_jumps_and_accepts_consecutive_stability() {
     )));
     gate.reset();
     assert_eq!(gate.stable_frames(), 0);
+}
+
+#[test]
+fn a_repeated_keypoint_id_keeps_its_most_confident_detection() {
+    let camera = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
+    let pose = Pose6D::from_parts(
+        UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+        Vector3::new(0.03, -0.02, 0.9),
+    );
+    let model: Vec<ModelKeypoint> = [
+        [-0.1, -0.1, 0.0],
+        [0.1, -0.1, 0.0],
+        [0.1, 0.1, 0.0],
+        [-0.1, 0.1, 0.0],
+        [0.0, 0.0, 0.1],
+        [0.05, -0.08, 0.04],
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &point)| ModelKeypoint {
+        id: i as u32 + 1,
+        point,
+    })
+    .collect();
+    let clean: Vec<DetectedKeypoint> = model
+        .iter()
+        .map(|keypoint| DetectedKeypoint {
+            id: keypoint.id,
+            pixel: camera
+                .project(pose.transform_point(keypoint.point))
+                .unwrap(),
+            confidence: 0.9,
+        })
+        .collect();
+    let detection = |keypoints: Vec<DetectedKeypoint>| ObjectDetection {
+        label: "part".into(),
+        confidence: 0.95,
+        bbox: [0.0; 4],
+        track_id: None,
+        keypoints,
+    };
+    let solve = |keypoints: Vec<DetectedKeypoint>| {
+        solve_markerless_pose_detailed(
+            &detection(keypoints),
+            &model,
+            &camera,
+            MarkerlessConfig::default(),
+        )
+        .unwrap()
+    };
+    let reference = solve(clean.clone());
+    // A second, less confident detection of keypoint 3, 40 px off, before or after the good one.
+    let mut stray = clean[2];
+    stray.pixel[0] += 40.0;
+    stray.confidence = 0.5;
+    let mut stray_first = vec![stray];
+    stray_first.extend(clean.iter().copied());
+    let mut stray_last = clean.clone();
+    stray_last.push(stray);
+    assert_eq!(solve(stray_first), reference);
+    assert_eq!(solve(stray_last), reference);
+    // With the stray as the more confident one, it is the one used, so the fit changes.
+    stray.confidence = 0.95;
+    let mut confident_stray = clean.clone();
+    confident_stray.push(stray);
+    assert_ne!(solve(confident_stray), reference);
 }
