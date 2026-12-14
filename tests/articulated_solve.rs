@@ -585,3 +585,67 @@ fn a_start_angle_outside_the_range_is_clamped_before_solving() {
     let inside = solve(&model, &image, truth, &[1.5], &config).unwrap();
     assert_eq!(outside, inside);
 }
+
+/// A one-part model of eight points 7.5 px right of a vertical step edge (see
+/// `tests/icp_exact.rs`): at depth 1 in front of a 128 px camera, column u = 40.
+fn column_model() -> ArticulatedModel {
+    let points = (0..8)
+        .map(|i| cad_pose::EdgePoint {
+            pos: [8.0 / 128.0, (10.5 + 3.0 * i as f32 - 24.0) / 128.0, 1.0],
+            dir: [0.0, 1.0, 0.0],
+            normal_a: [0.0, 0.0, -1.0],
+            normal_b: None,
+            tag: 0,
+        })
+        .collect();
+    let solo = ArticulatedPart {
+        id: "solo".into(),
+        edges: EdgeModel { points },
+        contour: ContourModel::default(),
+    };
+    ArticulatedModel::new(vec![solo], Vec::new(), "solo").unwrap()
+}
+
+#[test]
+fn a_level_iterates_only_with_at_least_min_inliers() {
+    let image: Vec<u8> = (0..64 * 48)
+        .map(|i| if i % 64 < 32 { 50 } else { 114 })
+        .collect();
+    let camera = PinholeIntrinsics::new(128.0, 128.0, 32.0, 24.0, 64, 48);
+    let config = |min_inliers: usize| IcpConfig {
+        sobel_threshold: 100,
+        huber_delta_px: 3.0,
+        max_residual_px: 40.0,
+        fine_iterations: 5,
+        coarse_iterations: 0,
+        min_inliers,
+    };
+    let run = |min_inliers: usize| {
+        refine_articulated(
+            &column_model(),
+            &image,
+            64,
+            48,
+            &camera,
+            Pose6D::identity(),
+            &[],
+            &config(min_inliers),
+            &mut AlignerWorkspace::new(64, 48),
+        )
+        .unwrap()
+    };
+    // Exactly as many inliers as required: the level iterates and pulls the points left.
+    let enough = run(8);
+    assert_eq!(enough.refined.inliers, 8);
+    assert!(enough.root.translation.x < -1e-3, "{:?}", enough.root);
+    assert!(enough.refined.improved());
+    // One more required than there are: no iteration, the start comes back untouched.
+    let short = run(9);
+    assert_eq!(short.root, Pose6D::identity());
+    assert_eq!(short.refined.mean_residual_px, 7.5);
+    assert_eq!(short.refined.inliers, 8);
+    assert_eq!(
+        short.refined.final_robust_cost,
+        short.refined.initial_robust_cost
+    );
+}

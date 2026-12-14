@@ -390,6 +390,96 @@ Tests (`tests/articulated_model.rs`, new):
 - `merged` keeps the point counts, sets the input-order tags, and moves positions, directions
   and both normals.
 
+## Later round: articulated solver
+
+`refine_articulated` solves the root pose and the joint angles of an `ArticulatedModel`
+together (`src/articulated/solve.rs`, new). To share one code path with the rigid solver,
+`src/icp.rs` was refactored without changing a result:
+
+- `refine_with_source` became `align`, generic over an `Aligner` (the rigid model and the
+  articulated model). It holds the input checks, the pyramid, the cost guards and the
+  statistics.
+- The per-point residual, pose Jacobian and weight of `run_level` moved into `contribution`;
+  the projection prefix shared with the cost and the statistics moved into `sample_at`.
+- The damping schedule moved into `Damping`.
+- `PointSource::Parts` yields the merged model's points lazily, in `merged` order.
+
+The plain and outline solvers were compared bit for bit with `181f651` outside the test suite:
+576 runs (clean and noisy images, ridge and flat fixtures, four configurations, six axes,
+three perturbation scales, both entry points) gave identical bits for every field.
+
+Anchors moved with the code. Checked by diffing `cargo mutants --list -f src/icp.rs` with and
+without `--no-config`; exactly the moved mutants drop out:
+
+| Old anchor | New anchor |
+| --- | --- |
+| `288:33` in `refine_with_source` | `429:33` in `align` |
+| `296:25` in `refine_with_source` | `437:25` in `align` |
+| `305:49` in `refine_with_source` | `445:49` in `align` |
+| `341:27` in `refine_with_source` | `473:27` in `align` |
+| `368:26` in `refine_with_source` | `480:26` in `align` |
+| `457:23` in `run_level` | `587:15` in `contribution` |
+| `469:17` in `run_level` | `598:9` in `contribution` |
+| `492:20` in `run_level` | `626:21` in `Damping::failed` |
+| `496:24` in `run_level` | `688:24` in `run_level` |
+| `653:63` in `eval_robust_cost` | `824:77` in `eval_robust_cost` |
+
+The `337:24` entry (the scale of the cost that judged the coarse pose) is deleted. That cost
+now uses the fine-level parameters, which are built once, so there is no separate mutant left.
+
+`cargo mutants --all-features --in-diff` on `git diff 181f651 -- src` gave 247 mutants:
+199 caught, 4 missed, 4 timeouts, 40 unviable (21 min).
+
+- The four timeouts were `ArticulatedModel::parent_link` replaced by `Some(..)`, which made the
+  ancestor walk of `assemble` endless. The walk is now bounded by the part count, so these
+  mutants end and are caught.
+- `articulated/solve.rs` `inliers < params.min_inliers` (`==`, `<=`) was missed. It is now
+  killed by `a_level_iterates_only_with_at_least_min_inliers`: exactly 8 inliers with
+  `min_inliers` 8 iterates, with 9 returns the start untouched.
+- `icp.rs:626:9` `Damping::failed` → `()` is excluded. It is the same unreachable
+  failed-factorization path as the `*=` entry on that line.
+- `articulated/solve.rs:526:28` `step.norm() < STEP_TOLERANCE` → `<=` is excluded. It is the
+  same accepted residual as in the rigid `run_level`. The `==` variant is caught.
+
+After these changes, the mutants of `parent_link`, the articulated `run_level`, `assemble` and
+`Damping::failed` were re-run (`-F 'parent_link|Articulated.*run_level|assemble|Damping::failed'`).
+The result: 24 mutants, 22 caught, 1 unviable, 0 missed. The one timeout was
+`Damping::failed` → `()`; its first exclusion pattern ended in ` in `, which a whole-function
+mutant's name does not have. The pattern now ends in `$`. `cargo mutants --list` confirms that
+it and the `solve.rs:526:28` entry drop out (17 `icp.rs` mutants and 1 `solve.rs` mutant
+excluded in all).
+
+Tests added:
+
+- `tests/articulated_solve.rs` (new), on two rendered boxes hinged with a 1 cm gap. Some cases
+  check against tolerances:
+  - The arm angle is recovered from 0.3 rad to 0.6 rad, with the root 4 mm off in three
+    directions: angle within 0.03, root within 3 mm. Achieved: at most 0.02 rad and 0.45 mm.
+    With the angle locked, the root ends 11 mm off.
+  - A truth beyond the range stops exactly at the limit, and the limit is flagged.
+  - On a noisy image the cost never rises, and two runs are bit-identical.
+  - With only fixed joints the result equals `refine_edge_icp_with_contour` on the merged model,
+    bit for bit (two joint origins, three configurations, four starts, two ignored angles).
+  - A joint without visible points keeps its start angle bit for bit, and the other joint is
+    solved exactly as without it. Out-of-range starts are clamped first. A locked joint keeps
+    its value.
+  - Input errors and their order.
+  - The exact `min_inliers` rule above.
+- `src/articulated/solve.rs` (unit), with exact values:
+  - `at_limit` on both sides of `1e-4` and at each bound;
+  - `central_difference`;
+  - the angle column against the closed-form central difference on the step edge;
+  - joint frames placed by the parent pose;
+  - `NormalEquations` row accumulation, `hold` and the damped step;
+  - which joints are unknowns;
+  - assembled rows rebuilt by hand, with the columns of every movable ancestor joint;
+  - the hold rule at limits, all cases;
+  - `stepped`;
+  - `PointSource::Parts` equal to the merged model's points.
+- `src/articulated.rs` (unit) and `tests/articulated_model.rs`: `part_poses_into`,
+  `parent_link`, `moved_point`, the accessors, and the `1e15` root-pose bound on every
+  component, on both sides.
+
 ## Honest limits
 
 - The `quad.rs` "after" counts come from a run that used only the quad-related test targets:

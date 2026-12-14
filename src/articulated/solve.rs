@@ -419,8 +419,15 @@ impl<'m> Articulated<'m> {
             self.values.clear();
             self.columns.extend(0..POSE_DOF);
             self.values.extend(jacobian.iter());
-            let mut part = pt.tag as usize;
-            while let Some((parent, joint)) = self.model.parent_link(part) {
+            // The joints from the point's part up to the root; a part has fewer ancestors than
+            // the model has parts, which bounds the walk.
+            let model = self.model;
+            let ancestors =
+                std::iter::successors(model.parent_link(pt.tag as usize), |&(up, _)| {
+                    model.parent_link(up)
+                })
+                .take(model.parts.len());
+            for (_, joint) in ancestors {
                 if let Some(v) = self.unknown_of[joint] {
                     self.columns.push(POSE_DOF + v);
                     self.values.push(self.frames[v].derivative(
@@ -430,7 +437,6 @@ impl<'m> Articulated<'m> {
                         dt,
                     ));
                 }
-                part = parent;
             }
             self.normal
                 .add_row(&self.columns, &self.values, weight, dist);
