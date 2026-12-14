@@ -47,9 +47,10 @@ exclude_re = [
   # so the `w < 4 || h < 4` early return never changes the answer, whatever form it takes.
   '^src/distance_transform\.rs:286:18: replace \|\| with && in ',
   '^src/distance_transform\.rs:286:(14|23): replace < with (==|<=) in ',
-  # Equivalent: u, v >= 1.5 and edge centres at n + 0.5 make dx, dy multiples of 2^-22, and no
-  # such pair has a rounded hypot of exactly 1e-4 (checked exhaustively up to 600 * 2^-22), so
-  # `dist < 1e-4` and `dist <= 1e-4` agree on every input.
+  # Equivalent: u, v >= 1.5 and edge centres at n + 0.5 make dx, dy multiples of 2^-23, and no
+  # such pair has a rounded hypot of exactly 1e-4, so `dist < 1e-4` and `dist <= 1e-4` agree on
+  # every input. The exhaustive check is the unit test
+  # `distance_transform::tests::no_reachable_offset_has_a_distance_of_exactly_1e_4`.
   '^src/distance_transform\.rs:308:17: replace < with <= in ',
   # Equivalent: `f` only ever holds 0, exact integer squares (< 5e11 for any image that fits in
   # memory) or "infinite" values >= DT_INF = 1e12. Every variant of the `DT_INF * 0.5` cut-off
@@ -141,28 +142,18 @@ exclude_re = [
   # so `final > initial` cannot hold; `>=` / `==` differ only on an exact cost tie with a moved
   # pose (a safety net kept for future changes, not reachable by a constructible fixture).
   '^src/icp\.rs:245:26: replace > with (==|>=) in refine_edge_icp_with_config',
-  # Accepted residual (heuristic weights): the soft orientation weight
-  # `max(1 - 0.65 |cos|, 0.15)` and the Cauchy weight only re-balance points against each other.
-  # The convergence tests still reach the true pose under these mutants, and no fixture pins the
-  # intermediate weights exactly.
-  '^src/icp\.rs:336:40: replace \* with / in run_level',
-  '^src/icp\.rs:348:(40|49): replace (\+|\*) with (-|\+|/) in run_level',
-  '^src/icp\.rs:349:29: replace \* with (\+|/) in run_level',
-  '^src/icp\.rs:349:69: replace \* with \+ in run_level',
-  '^src/icp\.rs:351:38: replace > with >= in run_level',
-  '^src/icp\.rs:352:64: replace \* with \+ in run_level',
-  '^src/icp\.rs:364:29: replace / with % in run_level',
   # Accepted residual: `g_norm < 1e-4` on a distance-field gradient. A gradient below 1e-4 but
   # not exactly 0 contributes a negligible row either way; the exact value is never produced.
   '^src/icp\.rs:337:23: replace < with (==|<=) in run_level',
-  # Accepted residual: the `lambda *= 10` path after a failed Cholesky factorization. The damped
-  # matrix is H (a sum of outer products, positive semi-definite) plus a strictly positive
-  # diagonal, so in exact arithmetic it is positive definite and the factorization cannot fail;
-  # in f32 a failure would need rounding to cancel that diagonal, which no fixture produces.
-  '^src/icp\.rs:389:20: replace \*= with (\+=|/=) in run_level',
+  # Unreachable by fixture (not proven equivalent): the `lambda *= 10` path after a failed
+  # Cholesky factorization. The damped matrix is H (a sum of outer products, positive
+  # semi-definite) plus a strictly positive diagonal, so it is positive definite in exact
+  # arithmetic; an f32 failure would need rounding to cancel that diagonal, and no fixture we
+  # could construct does that.
+  '^src/icp\.rs:371:20: replace \*= with (\+=|/=) in run_level',
   # Accepted residual: the `step.norm() < 1e-5` early exit. Continuing with steps below 1e-5
   # changes the pose by less than any test tolerance; an exactly 1e-5 step is never produced.
-  '^src/icp\.rs:393:24: replace < with (==|<=) in run_level',
+  '^src/icp\.rs:375:24: replace < with (==|<=) in run_level',
 
   # --- session.rs ----------------------------------------------------------------------------
   # Equivalent: a frame only reports Tracking after a valid-intrinsics update (so the intrinsics
@@ -171,7 +162,7 @@ exclude_re = [
   '^src/session\.rs:(282|283):13: replace \|\| with && in ArFrame::hit_test',
   # Accepted residual: exact float boundaries of the hit tests (ray parallel to within exactly
   # 1e-5, or a hit exactly 0.02 m away).
-  '^src/session\.rs:(300|321|362):(26|28): replace > with >= in ArFrame::hit_test',
+  '^src/session\.rs:(300|321|343|362):(26|28): replace > with >= in ArFrame::hit_test',
   '^src/session\.rs:(302|324|345):22: replace > with >= in ArFrame::hit_test',
   # Equivalent: the fallback surface passes through the origin, so `origin - 0` and `origin + 0`
   # are the same vector.
@@ -180,10 +171,46 @@ exclude_re = [
   # anchor's tracking state before the frame is built, so the initial state is never observed.
   '^src/session\.rs:589:45: replace && with \|\| in ArSession::create_anchor',
 
+  # Equivalent: detected quads come sorted by area, largest first, so `largest < runner_up * 1.0`
+  # can never hold and a gain of exactly 1.0 behaves the same whether or not it is checked.
+  '^src/session\.rs:888:30: replace > with >= in ArSession::select_quad',
+  # Accepted residual: a largest marker area of exactly `gain * runner_up` in f32. Quad areas come
+  # from sub-pixel refined corners, and no fixture we built lands on that product (checked for a
+  # 60 px / 40 px pair over +-64 ulps of the gain).
+  '^src/session\.rs:888:47: replace < with <= in ArSession::select_quad',
+  # Equivalent: without the `None` arm or the `len() == 1` guard, those cases fall through to
+  # `_ => (None, quads.len() > 1)`, which gives (None, false) for zero or one quad as well.
+  '^src/session\.rs:905:13: delete match arm None in ArSession::select_quad',
+  '^src/session\.rs:906:24: replace match guard quads\.len\(\) == 1 with false in ArSession::select_quad',
+
+  # Equivalent: the last arm is only reached with at least two quads (a match exists and the
+  # one-quad arm did not apply), where `len() > 1` and `len() >= 1` are both true.
+  '^src/session\.rs:907:37: replace > with >= in ArSession::select_quad',
+
   # --- vio.rs --------------------------------------------------------------------------------
+  # Equivalent up to the last f32 bit: the accelerometer direction is normalized right after,
+  # and `accel * mag` has the same direction as `accel / mag` (mag is in [7.5, 12.5]).
+  '^src/vio\.rs:85:48: replace / with \* in ImuAttitudeTracker::push',
   # Accepted residual: early exits of the iterative solvers (`step.norm() < 1e-5` in the IRLS
   # translation solve, `du^2 + dv^2 < 1e-4` in KLT). Iterating further moves the result by less
   # than any tolerance; the exact threshold is never produced.
-  '^src/vio\.rs:437:24: replace < with == in solve_derotated_translation',
+  '^src/vio\.rs:437:24: replace < with (==|<=) in solve_derotated_translation',
   '^src/vio\.rs:557:15: replace \* with / in track_klt_level',
+  '^src/vio\.rs:557:25: replace \* with / in track_klt_level',
+  '^src/vio\.rs:557:30: replace < with (==|<=) in track_klt_level',
+  # Accepted residual: the KLT structure-tensor determinant exactly `1e-2` (a sum of products of
+  # bilinear gradients); both sides are tested (flat patch refused, textured patch kept).
+  '^src/vio\.rs:528:12: replace < with <= in track_klt_level',
+  # Equivalent: the corner scan stops 6 px before the far border, so `y / cell_h < GY` and
+  # `x / cell_w < GX` always hold and the `.min(GY - 1)` / `.min(GX - 1)` clamps (the mutants
+  # give `GY + 1` or `GY / 1`) never act inside the scan.
+  '^src/vio\.rs:617:56: replace - with (\+|/) in detect_corners_grid',
+  '^src/vio\.rs:619:60: replace - with (\+|/) in detect_corners_grid',
+  # Equivalent: `dy` and `dx` run over the symmetric range -1..=1, so `y - dy` / `x - dx` visit
+  # the same nine pixels in a different order. The terms are multiples of 0.25 and every sum
+  # stays below 2^18, so each partial sum is exact in f32 and the order cannot matter.
+  '^src/vio\.rs:628:37: replace \+ with - in detect_corners_grid',
+  '^src/vio\.rs:630:40: replace \+ with - in detect_corners_grid',
+  # Equivalent: `sxy` is used only as `4 * sxy * sxy`, and negating it is exact.
+  '^src/vio\.rs:634:25: replace \+= with -= in detect_corners_grid',
 ]

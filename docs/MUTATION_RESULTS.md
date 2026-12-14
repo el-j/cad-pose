@@ -23,7 +23,7 @@ happens, re-check the reason and update the line number.
 
 The `mutation` job in `.github/workflows/ci.yml` tests only the mutants in the lines a pull
 request changes (`--in-diff`). It fails on **MISSED** mutants only. It does not fail on timeouts
-alone. All five exit codes of cargo-mutants 27.1.0 below were produced on this crate:
+alone. All six situations below were produced with cargo-mutants 27.1.0 on this crate:
 
 | Situation | Exit code |
 | --- | ---: |
@@ -44,13 +44,19 @@ the exit code alone:
 `mutants.out` is uploaded on every run (`if: always()`), so a report that has timeouts but passes
 is still there to read. `make mutate` applies the same rule.
 
+Timeouts are tolerated silently: the CI job runs with `--timeout 60` (shorter than the 120 s used
+for the results below), prints any timed-out mutants as a warning and passes. A mutant that only
+makes the tests slow enough to exceed 60 s on the CI runner is therefore not reported as a
+failure; read the warning and the uploaded `mutants.out` when it appears. The missed-mutant
+error message points to `.cargo/mutants.toml` for documented exclusions.
+
 A timeout is a mutant that makes a loop never end, for example `index += step` turned into
 `index *= step` with `index = 0`. The tests cannot finish, so such a mutant cannot be "caught"
 by a failing assertion.
 
 ## Results per file
 
-"Excluded" counts the mutants excluded by the patterns this round added to `.cargo/mutants.toml` (54 patterns, 83 mutants). The columns are
+"Excluded" counts the mutants excluded by the patterns this round added to `.cargo/mutants.toml` (61 patterns, 92 mutants). The columns are
 caught / missed / timeout / unviable.
 
 Earlier runs did not record caught counts for `quad.rs`, `icp.rs`, `session.rs` and `vio.rs`.
@@ -61,13 +67,13 @@ For those files, "before" gives only the survivors listed then.
 | `camera.rs` | 271 / 12 / 0 / 49 | 281 / 0 / 0 / 49 | 2 |
 | `distance_transform.rs` | 414 / 19 / 2 / 0 | 418 / 0 / 2 / 0 | 15 |
 | `edge_model.rs` | 69 / 12 / 0 / 8 | 79 / 0 / 0 / 8 | 2 |
-| `object_detection.rs` | 109 / 1 / 0 / 5 | 110 / 0 / 0 / 5 (1) | 1 |
+| `object_detection.rs` | 109 / 1 / 0 / 5 | 110 / 0 / 0 / 5 (note 1) | 1 |
 | `session_geometry.rs` | 78 / 12 / 1 / 7 | 85 / 0 / 1 / 7 | 5 |
 | `session_camera.rs` | 43 / 0 / 0 / 4 (5 listed as timeouts earlier) | 43 / 0 / 0 / 4 | 0 |
 | `quad.rs` (595 mutants) | 90 missed | 566 / 0 / 1 / 8 | 20 |
-| `icp.rs` (231 mutants) | 41 missed | 0 missed (2) | 26 |
-| `session.rs` (241 mutants) | 17 missed, 18 timeouts | 0 missed (2) | 10 |
-| `vio.rs` (498 mutants) | 27 timeouts | 0 missed (2) | 2 |
+| `icp.rs` (243 mutants, note 2) | 41 missed | 215 / 0 / 0 / 12 | 16 |
+| `session.rs` (241 mutants) | 17 missed, 18 timeouts | 185 / 0 / 0 / 40 | 16 |
+| `vio.rs` (498 mutants) | 27 timeouts | 426 / 0 / 0 / 57 (note 3) | 15 |
 
 Notes on the table:
 
@@ -75,8 +81,16 @@ Notes on the table:
    `FitQuality::score` mutant, the new one included, and
    every earlier survivor was re-tested and caught. The keypoint de-duplication survivors
    (`solve_markerless_pose_detailed`) are killed by a new test.
-2. `icp.rs`, `session.rs`, `vio.rs`: every earlier survivor and timeout was re-tested with the
-   full suite. Each one is now caught, or killed by a new test, or excluded with a reason.
+2. `icp.rs` has 12 more mutants than before because the weighting moved into helpers (see
+   below). The `icp.rs`, `session.rs` and `vio.rs` "after" counts come from a full pass over the
+   three files with the full test suite (`cargo mutants --jobs 4 --timeout 120 -f src/icp.rs
+   -f src/session.rs -f src/vio.rs`: 947 mutants, 824 caught, 14 missed, 109 unviable, 0
+   timeouts, 66 min). A first full pass the same day (958 mutants, 82 missed) found the
+   survivors that the new `vio.rs` tests below kill.
+3. `vio.rs`: 14 mutants survived the second full pass. Two (`h[(0,0)] += 1e-4` and
+   `h[(1,1)] += 1e-4` → `-=`) are killed by a test added afterwards; that was checked with a
+   targeted full-suite run (8 regularization mutants, 8 caught). The other 12 are excluded with
+   the reasons in `.cargo/mutants.toml` and listed below.
 
 The earlier "timeouts" in `session.rs`, `session_camera.rs` and `vio.rs` all finished well within
 the 120 s limit when re-run. Each one ended as caught or as missed. They were artefacts of a
@@ -109,10 +123,17 @@ No other survivor exposed wrong behaviour.
   be checked exactly against a brute-force reference. The diagonal flood-fill weight is now
   written as `SQRT_2` / `1.0` instead of `(ox² + oy²).sqrt().max(1.0)`. The values are the same,
   without the equivalent mutants.
-- `session.rs`: the "not locked" frame no longer passes `selected_quad`, which is always `None`
-  there. Selecting a quad locks the session first: detected quads have finite poses, because a
-  NaN reprojection error fails the RMSE filter. cargo-mutants 27.1.0 does not apply
-  `exclude_re` to struct-field deletions, so this equivalent mutant could not be excluded.
+- `session.rs`: the "not locked" frame no longer passes `selected_quad`. This is equivalent
+  only under a condition: selecting a quad calls `lock_pose`, which refuses a non-finite pose,
+  so a selected quad with a non-finite pose would leave the session unlocked and the old code
+  would have reported it. Detected quads have finite poses (a non-finite pose gives a NaN
+  reprojection error, which fails the RMSE filter), so that path cannot be reached through the
+  public API. A `debug_assert!` in that branch and the test
+  `unlocked_frames_never_report_a_selected_quad` pin the invariant. cargo-mutants 27.1.0 does not
+  apply `exclude_re` to struct-field deletions, so the mutant could not be excluded instead.
+- `icp.rs`: the per-match weighting of `run_level` is moved into pure helpers (`grad_norm`,
+  `projected_tangent`, `orientation_weight`, `robust_weight`) with the same arithmetic in the
+  same order, so the orientation and Cauchy/Huber weights are tested with exact values.
 
 ## Exclusions this round, by kind
 
@@ -124,7 +145,8 @@ The full reasons are next to each pattern in `.cargo/mutants.toml`.
 - `distance_transform.rs`:
   - resizing a buffer to its own length;
   - the `w < 4 || h < 4` guard, where the interior is already empty;
-  - `dist < 1e-4` vs `<=`, checked exhaustively on the reachable grid;
+  - `dist < 1e-4` vs `<=`, checked exhaustively on the reachable grid by the unit test
+    `no_reachable_offset_has_a_distance_of_exactly_1e_4`;
   - the `DT_INF * 0.5` cut-off, where admitted "infinite" parabolas are dominated.
 - `edge_model.rs`:
   - `u <= v` on equal keys;
@@ -139,9 +161,16 @@ The full reasons are next to each pattern in `.cargo/mutants.toml`.
   - shoelace `+=` → `-=` under `.abs()`;
   - the initial values and first index in `max_area_quad`, which are always overwritten;
   - `x * ±1` vs `x / ±1`.
-- `icp.rs`:
-  - the coarse pass with 0 iterations or 0 edges;
+- `icp.rs`: the coarse pass with 0 iterations or 0 edges.
+- `vio.rs`:
+  - the accelerometer `/ mag` → `* mag` before normalization (same direction);
+  - the corner-grid cell clamps, which never act inside the scanned interior;
+  - `y - dy` / `x - dx` in the 3 × 3 structure tensor (same pixels; the sums are exact);
+  - `sxy` negated (only its square is used).
 - `session.rs`:
+  - `select_quad`: the area order makes the first `>` a `>=` tie never seen, the `None` arm
+    and the one-quad guard fall through to the same result, and the last arm is reached only
+    with at least two quads;
   - the redundant intrinsics and finite-input checks in `hit_test`, where NaN rays produce no
     hit anyway;
   - `origin ∓ 0`;
@@ -161,13 +190,20 @@ The full reasons are next to each pattern in `.cargo/mutants.toml`.
 - `icp.rs`:
   - the coarse Huber scale `0.75` and the scale of the cost that judges the coarse pose;
   - cost-tie comparisons;
-  - the orientation and Cauchy weights (heuristics: convergence tests still pass, and no fixture
-    pins the weights exactly);
-  - the `g_norm < 1e-4` and `step < 1e-5` thresholds;
-  - the damping increase after a failed Cholesky factorization (positive definite in exact
-    arithmetic, so only rounding could reach it).
-- `session.rs`: hit-test boundaries `|denom| = 1e-5` and `t = 0.02`.
-- `vio.rs`: the IRLS and KLT early exits.
+  - the `g_norm < 1e-4` and `step < 1e-5` thresholds.
+- `session.rs`:
+  - hit-test boundaries `|denom| = 1e-5` and `t = 0.02`;
+  - `select_quad`: a candidate exactly `gain` times larger than the current best (the areas
+    are not exact, and no fixture within ±64 ulps of the product was found).
+- `vio.rs`:
+  - the IRLS and KLT early exits;
+  - a KLT structure-tensor determinant of exactly `1e-2`.
+
+### Unreachable by fixture (not proven equivalent)
+
+- `icp.rs`: the damping increase after a failed Cholesky factorization. The damped matrix is
+  positive definite in exact arithmetic; an f32 failure would need rounding to cancel a strictly
+  positive diagonal, and no fixture we could construct does that.
 
 ## Tests added
 
@@ -212,6 +248,17 @@ A step edge with model points at exactly known distances. It checks:
 - the Cauchy cost scale;
 - the coarse pass's `0.75 × max_residual`.
 
+### `src/icp.rs` (unit)
+
+- Exact gradient length and projected tangent (rotational Jacobian columns only).
+- Orientation weight: perpendicular, aligned (either sign), cos 0.6 with a non-unit gradient,
+  and a tangent of exactly `1e-4` px vs just above.
+- Cauchy and Huber weights on both sides of the scale, including `dist == delta`.
+
+### `src/distance_transform.rs` (unit)
+
+- Exhaustive check that no reachable offset has a distance of exactly `1e-4`.
+
 ### `tests/object_detection.rs`
 
 - A repeated keypoint id keeps its most confident detection.
@@ -225,6 +272,11 @@ A step edge with model points at exactly known distances. It checks:
 - Point-cloud sampling: step `len / 64`, the marker 3×3 grid, and features at object depth.
 - Timestamps of dark, paused and unlocked frames.
 - `configure` restarts VIO only when its settings change.
+- Unlocked frames (no marker, ambiguous markers, dark, paused) never report a selected quad.
+- The plane radius is measured from the plane centre, not the origin.
+- A mean luma of exactly 4 % is not dark; one grey level less is.
+- A dark frame expires the marker only strictly after a non-zero timeout.
+- Marker matching measures vertical jumps as well as horizontal ones.
 
 ### `tests/vio_exact.rs` and `src/vio.rs` (unit)
 
@@ -236,6 +288,20 @@ A step edge with model points at exactly known distances. It checks:
 - The KLT 5 px margins.
 - Corner grid size floor and occupied cells.
 - A diagonal edge is not a corner.
+- `up_in_camera` after a reset is exactly the camera Y axis.
+- Gravity correction turns the attitude by exactly 2 % of the error angle.
+- Frames need at least 32 px in each direction.
+- The forward-backward check compares the squared round-trip error.
+- A 0.1 rad pure yaw (rendered exactly) leaves no translation after derotation.
+- Features are replenished only below three quarters of the budget (budgets 9 and 8).
+- `solve_derotated_translation`: the Huber M-estimate `a + delta / n` with one outlier, and the
+  depth regularization when no match constrains `tz`, and the lateral regularization against a
+  match whose Huber weight is as small as the regularization.
+- `track_klt_level`: one Gauss-Newton step on a smooth patch with correlated gradients, the
+  margin check on every iterate and after the last one.
+- `sample_gray`: exact bilinear values.
+- `detect_corners_grid` equals a direct structure-tensor reference on smooth and checkerboard
+  images (ties), with budgets, score floors and occupied cells, including border points.
 
 ## Honest limits
 
@@ -245,14 +311,13 @@ A step edge with model points at exactly known distances. It checks:
   - this makes it about 4× faster;
   - the survivors were then re-tested with the full suite;
   - a mutant caught by that subset is also caught by the full suite.
-- `icp.rs`, `session.rs`, `vio.rs` and `session_camera.rs` were not re-run in full. Only their
-  earlier survivors and timeouts were re-tested, with the full suite, against the final tests.
-  Production code in these files did not change, except for the one `session.rs` line above.
-  Tests were only added, so earlier caught mutants stay caught.
-- Accepted residuals are real behaviour differences that no constructible input reaches. They
-  are mostly exact float ties, plus the ICP weighting heuristics. They are documented, not
-  proven unreachable.
-- Pinning those heuristics would need tests that fix every intermediate iterate. Such tests would
-  break on any legitimate retuning.
+- `icp.rs`, `session.rs` and `vio.rs` were re-run in full (note 2). After that pass only a test
+  and exclusions with reasons were added; the two mutants the test targets were re-run.
+- `session_camera.rs` was not re-run in full. Only its earlier timeouts were re-tested, with the
+  full suite. Its production code did not change and tests were only added, so earlier caught
+  mutants stay caught.
+- Accepted residuals are real behaviour differences that no constructible input reaches,
+  mostly exact float ties and two ICP tuning scales. They are documented, not proven
+  unreachable.
 - cargo-mutants does not mutate everything: macros, constants in some positions, and code
   excluded by the pre-existing PnP entries. A clean run is not a proof of correctness.
