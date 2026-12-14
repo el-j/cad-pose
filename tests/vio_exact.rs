@@ -172,6 +172,7 @@ fn predicted_pose_counter_rotates_the_object_by_the_camera_motion() {
     assert!(tracker.tracked_features_2d().is_empty());
     let up = tracker.up_in_camera();
     assert!((up[1] + 1.0).abs() < 1e-6);
+    assert!(up[0].abs() < 1e-6 && up[2].abs() < 1e-6, "{up:?}");
 }
 
 const W: usize = 160;
@@ -519,4 +520,129 @@ fn a_tight_forward_backward_tolerance_still_keeps_consistent_tracks() {
     tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
     let update = tracker.process_frame(&frame([3.0, 1.5]), W, H, &camera);
     assert!(update.tracked_features >= 20, "{}", update.tracked_features);
+}
+
+#[test]
+fn gravity_correction_turns_towards_the_measurement_by_2_percent() {
+    // Starting level, a measured tilt of 0.3 rad turns the estimate by 2 % of it (0.006 rad)
+    // towards the measurement: not past it, and not by 98 %.
+    let theta = 0.3_f32;
+    let direction = Vector3::new(theta.sin(), -theta.cos(), 0.0);
+    let mut imu = ImuAttitudeTracker::default();
+    imu.push(sample(0, [0.0; 3], [0.0; 3]));
+    imu.push(sample(5, [0.0; 3], (direction * 9.81).into()));
+    let up = Vector3::from(imu.up_in_camera());
+    let turned = up.angle(&Vector3::new(0.0, -1.0, 0.0));
+    assert!((turned - 0.02 * theta).abs() < 1e-4, "{turned}");
+    assert!(
+        up.angle(&direction) < theta,
+        "turned towards the measurement"
+    );
+}
+
+#[test]
+fn frames_need_at_least_32_pixels_in_each_direction() {
+    let camera = camera();
+    let textured = |w: usize, h: usize| -> Vec<u8> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| texture(x as f32, y as f32)))
+            .collect()
+    };
+    let first = |w: usize, h: usize| {
+        let mut tracker = tracker_at(1.0);
+        let update = tracker.process_frame(&textured(w, h), w, h, &camera);
+        (update.tracked_features, tracker.tracked_features_2d().len())
+    };
+    // 32 is accepted in either direction (corners are found), 31 is refused outright.
+    assert!(first(32, 64).0 > 0);
+    assert!(first(64, 32).0 > 0);
+    assert_eq!(first(31, 64), (0, 0));
+    assert_eq!(first(64, 31), (0, 0));
+}
+
+#[test]
+fn the_forward_backward_check_compares_the_squared_round_trip_error() {
+    // Round trips on this shift are accurate to about 1e-3 px: a 1e-4 px tolerance keeps almost
+    // no track, 1e-3 px keeps most. (A tolerance that is added instead of squared, or a product
+    // of the x and y errors instead of their sum, would keep nearly all at 1e-4.)
+    let camera = camera();
+    let tracked = |tolerance: f32| {
+        let mut tracker = VisualInertialTracker::new(VioConfig {
+            min_corner_score: 20.0,
+            max_fb_error_px: tolerance,
+            ..VioConfig::default()
+        });
+        tracker.set_pose(Pose6D::from_parts(
+            UnitQuaternion::identity(),
+            Vector3::new(0.0, 0.0, 1.0),
+        ));
+        tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+        tracker
+            .process_frame(&frame([3.0, 1.5]), W, H, &camera)
+            .tracked_features
+    };
+    assert!(tracked(1.0e-4) <= 5, "{}", tracked(1.0e-4));
+    assert!(tracked(1.0e-3) >= 20, "{}", tracked(1.0e-3));
+}
+
+/// The scene seen after the camera yaws by `angle` about +Y (a pure rotation, rendered exactly
+/// through the pinhole model rather than approximated by a shift).
+fn yawed(angle: f32) -> Vec<u8> {
+    let (s, c) = angle.sin_cos();
+    let mut image = vec![0_u8; W * H];
+    for y in 0..H {
+        for x in 0..W {
+            let (rx, ry) = (
+                (x as f32 + 0.5 - 80.0) / 200.0,
+                (y as f32 + 0.5 - 60.0) / 200.0,
+            );
+            let (ox, oz) = (c * rx + s, -s * rx + c);
+            image[y * W + x] = texture(200.0 * ox / oz + 79.5, 200.0 * ry / oz + 59.5);
+        }
+    }
+    image
+}
+
+#[test]
+fn a_large_pure_rotation_leaves_no_translation_after_derotation() {
+    // 0.1 rad of yaw moves the image by about 20 px and changes each ray's depth component, so
+    // the derotated rays must be divided by their z to land on the normalized image plane.
+    let camera = camera();
+    let mut tracker = tracker_at(1.0);
+    tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+    for i in 0..=20 {
+        tracker.push_imu(sample(i * 5, [0.0, 1.0, 0.0], [0.0; 3]));
+    }
+    let update = tracker.process_frame(&yawed(0.1), W, H, &camera);
+    assert!(update.tracked_features >= 20, "{}", update.tracked_features);
+    let [tx, ty, tz] = update.delta_translation;
+    assert!(
+        tx.abs() < 1e-3 && ty.abs() < 1e-3 && tz.abs() < 1e-3,
+        "{tx} {ty} {tz}"
+    );
+}
+
+#[test]
+fn features_are_replenished_only_below_three_quarters_of_the_budget() {
+    // On an unchanged second frame the tracks near the top border are lost (the coarse level
+    // needs a margin), so a budget of 9 keeps exactly 6 = 9 * 3 / 4 tracks: not below the
+    // threshold, so nothing is added. With a budget of 8, 5 tracks are below 6 and the budget
+    // is filled up again.
+    let camera = camera();
+    let after_two_frames = |budget: usize| {
+        let mut tracker = VisualInertialTracker::new(VioConfig {
+            min_corner_score: 20.0,
+            max_features: budget,
+            ..VioConfig::default()
+        });
+        tracker.set_pose(Pose6D::from_parts(
+            UnitQuaternion::identity(),
+            Vector3::new(0.0, 0.0, 1.0),
+        ));
+        tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+        let update = tracker.process_frame(&frame([0.0, 0.0]), W, H, &camera);
+        (update.tracked_features, tracker.tracked_features_2d().len())
+    };
+    assert_eq!(after_two_frames(9), (6, 6));
+    assert_eq!(after_two_frames(8), (5, 8));
 }

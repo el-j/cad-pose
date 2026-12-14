@@ -484,4 +484,20 @@ mod tests {
         }
         assert_eq!(downsample_2x(&[], usize::MAX, 2, &mut Vec::new()), (0, 0));
     }
+
+    /// Backs the `dist < 1e-4` exclusion in `.cargo/mutants.toml`: sample points have u, v >= 1.5
+    /// and edge centres sit at n + 0.5, so dx and dy are multiples of 2^-23 (the f32 spacing in
+    /// [1, 2); coarser above). No such pair has a rounded hypot of exactly 1e-4, so `<` and `<=`
+    /// agree on every input.
+    #[test]
+    fn no_reachable_offset_has_a_distance_of_exactly_1e_4() {
+        let step = 2.0_f32.powi(-23);
+        let limit = (1.0e-4 / step) as i32 + 2;
+        for i in 0..=limit {
+            for j in 0..=limit {
+                let (dx, dy) = (i as f32 * step, j as f32 * step);
+                assert_ne!((dx * dx + dy * dy).sqrt(), 1.0e-4_f32, "{i} {j}");
+            }
+        }
+    }
 }

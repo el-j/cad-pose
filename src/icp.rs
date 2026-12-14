@@ -333,37 +333,19 @@ fn run_level(
             }
 
             // Skip flat stationary points in the distance field (exact ridge or zero-grad plateau).
-            let g_norm = (du * du + dv * dv).sqrt();
+            let g_norm = grad_norm(du, dv);
             if g_norm < 1e-4 {
                 inliers += 1;
                 continue;
             }
 
-            // Soft orientation consistency: the DT gradient points perpendicular to the image edge.
-            // Down-weight matches where the projected CAD tangent aligns with the DT gradient.
             let dir_c = pose.transform_vector(pt.dir);
             let Some([j_u, j_v]) = intrinsics.projection_jacobian(pc) else {
                 continue;
             };
-            let tu = j_u[3] * dir_c[0] + j_u[4] * dir_c[1] + j_u[5] * dir_c[2];
-            let tv = j_v[3] * dir_c[0] + j_v[4] * dir_c[1] + j_v[5] * dir_c[2];
-            let t_norm = (tu * tu + tv * tv).sqrt();
-            let orient_w = if t_norm > 1e-4 {
-                let cos_align = ((du * tu + dv * tv) / (g_norm * t_norm)).abs();
-                (1.0 - 0.65 * cos_align).max(0.15)
-            } else {
-                1.0
-            };
-
-            let robust_w = if use_cauchy {
-                let r = dist / huber_delta;
-                1.0 / (1.0 + r * r)
-            } else if dist <= huber_delta {
-                1.0
-            } else {
-                huber_delta / dist
-            };
-            let w = robust_w * orient_w;
+            let tangent = projected_tangent(&j_u, &j_v, dir_c);
+            let w = robust_weight(dist, huber_delta, use_cauchy)
+                * orientation_weight([du, dv], g_norm, tangent);
 
             // Chain rule: J_d = du * J_u + dv * J_v (1x6).
             let j = j_u * du + j_v * dv;
@@ -470,6 +452,51 @@ fn measure_level_stats(
     }
 }
 
+/// Length of the distance-field gradient `(du, dv)`.
+#[inline]
+fn grad_norm(du: f32, dv: f32) -> f32 {
+    (du * du + dv * dv).sqrt()
+}
+
+/// Image-space direction `(tu, tv)` of a model edge with camera-frame direction `dir_c`: the
+/// rotational part (columns 3..6) of the projection Jacobian rows applied to `dir_c`.
+#[inline]
+fn projected_tangent(j_u: &Vector6<f32>, j_v: &Vector6<f32>, dir_c: [f32; 3]) -> [f32; 2] {
+    [
+        j_u[3] * dir_c[0] + j_u[4] * dir_c[1] + j_u[5] * dir_c[2],
+        j_v[3] * dir_c[0] + j_v[4] * dir_c[1] + j_v[5] * dir_c[2],
+    ]
+}
+
+/// Soft orientation consistency: the distance-field gradient points across the image edge, so a
+/// match whose projected model tangent runs along the gradient is down-weighted to
+/// `max(1 - 0.65 |cos|, 0.15)`. A tangent shorter than `1e-4` px carries no direction (weight 1).
+#[inline]
+fn orientation_weight(grad: [f32; 2], g_norm: f32, tangent: [f32; 2]) -> f32 {
+    let [tu, tv] = tangent;
+    let t_norm = (tu * tu + tv * tv).sqrt();
+    if t_norm > 1e-4 {
+        let cos_align = ((grad[0] * tu + grad[1] * tv) / (g_norm * t_norm)).abs();
+        (1.0 - 0.65 * cos_align).max(0.15)
+    } else {
+        1.0
+    }
+}
+
+/// IRLS weight of a residual `dist`: Cauchy `1 / (1 + (dist / delta)^2)`, or Huber (1 inside
+/// `delta`, `delta / dist` beyond).
+#[inline]
+fn robust_weight(dist: f32, huber_delta: f32, use_cauchy: bool) -> f32 {
+    if use_cauchy {
+        let r = dist / huber_delta;
+        1.0 / (1.0 + r * r)
+    } else if dist <= huber_delta {
+        1.0
+    } else {
+        huber_delta / dist
+    }
+}
+
 #[inline]
 fn robust_cost(r: f32, delta: f32, use_cauchy: bool) -> f32 {
     if use_cauchy {
@@ -529,6 +556,53 @@ mod tests {
         }
     }
     use crate::{EdgeConfig, EdgePoint};
+
+    #[test]
+    fn gradient_length_and_projected_tangent_are_exact() {
+        assert_eq!(grad_norm(3.0, 4.0), 5.0);
+        assert_eq!(grad_norm(0.0, 2.0), 2.0);
+        assert_eq!(grad_norm(-2.0, 0.0), 2.0);
+        // Only the rotational columns 3..6 of each Jacobian row are used.
+        let j_u = Vector6::new(1.0, 2.0, 3.0, 5.0, 7.0, 11.0);
+        let j_v = Vector6::new(13.0, 17.0, 19.0, 23.0, 29.0, 31.0);
+        assert_eq!(
+            projected_tangent(&j_u, &j_v, [2.0, 3.0, 5.0]),
+            [
+                5.0 * 2.0 + 7.0 * 3.0 + 11.0 * 5.0,
+                23.0 * 2.0 + 29.0 * 3.0 + 31.0 * 5.0
+            ]
+        );
+    }
+
+    #[test]
+    fn orientation_weight_follows_the_cosine_between_gradient_and_tangent() {
+        // Perpendicular: full weight.
+        assert_eq!(orientation_weight([1.0, 0.0], 1.0, [0.0, 2.0]), 1.0);
+        // Aligned (cos = 50 / (5 * 10) = 1, either sign): 1 - 0.65.
+        let aligned = 1.0 - 0.65_f32;
+        assert_eq!(orientation_weight([3.0, 4.0], 5.0, [6.0, 8.0]), aligned);
+        assert_eq!(orientation_weight([-3.0, -4.0], 5.0, [6.0, 8.0]), aligned);
+        // cos = (2 * 3) / (2 * 5) = 0.6, with a gradient that is not of unit length.
+        assert_eq!(
+            orientation_weight([2.0, 0.0], 2.0, [3.0, 4.0]),
+            1.0 - 0.65_f32 * 0.6
+        );
+        // A tangent of exactly 1e-4 px carries no direction; just above, it does.
+        assert_eq!(orientation_weight([1.0, 0.0], 1.0, [1.0e-4, 0.0]), 1.0);
+        assert_eq!(orientation_weight([1.0, 0.0], 1.0, [2.0e-4, 0.0]), aligned);
+    }
+
+    #[test]
+    fn robust_weights_are_exact_on_both_sides_of_the_scale() {
+        // Cauchy: 1 / (1 + (dist / delta)^2).
+        assert_eq!(robust_weight(3.0, 1.5, true), 0.2);
+        assert_eq!(robust_weight(0.75, 1.5, true), 0.8);
+        // Huber: 1 up to and including delta, delta / dist beyond.
+        assert_eq!(robust_weight(1.0, 2.0, false), 1.0);
+        assert_eq!(robust_weight(2.0, 2.0, false), 1.0);
+        assert_eq!(robust_weight(8.0, 2.0, false), 0.25);
+        assert_eq!(robust_weight(3.0, 2.0, false), 2.0 / 3.0);
+    }
 
     #[test]
     fn robust_losses_cover_cauchy_huber_transition_and_huber_tail() {

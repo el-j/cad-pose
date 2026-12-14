@@ -929,3 +929,159 @@ fn reconfiguring_restarts_vio_only_when_its_settings_change() {
     });
     assert_eq!(rotation(&session), 0.0, "VIO restarted at the locked pose");
 }
+
+#[test]
+fn unlocked_frames_never_report_a_selected_quad() {
+    // Every way to get an unlocked frame while markers may be visible: never locked and no
+    // marker, two similar (ambiguous) markers, a dark frame, a paused session.
+    let mut session = ArSession::new(marker_config());
+    session.resume();
+    let empty = session.update(&squares(&[]), W, H, 1, &camera());
+    assert_eq!(empty.camera().tracking_state(), TrackingState::Paused);
+    assert_eq!(empty.selected_quad(), None);
+    let two = squares(&[(80.0, 120.0, 30.0), (230.0, 120.0, 27.5)]);
+    let ambiguous = session.update(&two, W, H, 2, &camera());
+    assert!(ambiguous.marker_ambiguous());
+    assert_eq!(ambiguous.camera().tracking_state(), TrackingState::Paused);
+    assert_eq!(ambiguous.selected_quad(), None);
+    let dark = session.update(&vec![2_u8; W * H], W, H, 3, &camera());
+    assert_eq!(dark.selected_quad(), None);
+    session.pause();
+    let one = squares(&[(160.0, 120.0, 40.0)]);
+    assert_eq!(
+        session.update(&one, W, H, 4, &camera()).selected_quad(),
+        None
+    );
+    // The same marker on a running session is selected, and that frame is locked.
+    session.resume();
+    let locked = session.update(&one, W, H, 5, &camera());
+    assert!(locked.selected_quad().is_some());
+    assert_eq!(locked.camera().tracking_state(), TrackingState::Tracking);
+}
+
+#[test]
+fn the_plane_radius_is_measured_from_the_plane_centre() {
+    // The same grid moved 0.2 m along x: the plane centre is (0.2, 0, 0), so a hit 0.15 m from
+    // it (x = 0.35) is inside the ~0.184 m radius even though it is 0.35 m from the origin, and a
+    // hit at the origin (0.2 m from the centre) is outside.
+    let config = SessionConfig {
+        enable_plane_detection: true,
+        ..plain_config()
+    };
+    let shifted = EdgeModel {
+        points: flat_model()
+            .points
+            .iter()
+            .map(|p| point(p.pos[0] + 0.2, p.pos[1], p.pos[2]))
+            .collect(),
+    };
+    let mut session = locked(config, Some(shifted), 0.5);
+    let frame = session.update(&bright(), W, H, 1, &camera());
+    assert_eq!(frame.detected_planes().len(), 1);
+    let centre = frame.detected_planes()[0].center_pose.translation;
+    assert!(
+        near(centre.x, 0.2, 1e-4) && centre.y.abs() < 1e-4,
+        "{centre:?}"
+    );
+    let plane_hit = |x: f32| {
+        let (u, v) = pixel_for_x(x);
+        frame
+            .hit_test(u, v)
+            .iter()
+            .any(|h| h.trackable == TrackableKind::Plane)
+    };
+    assert!(plane_hit(0.35));
+    assert!(plane_hit(0.05));
+    assert!(!plane_hit(0.0));
+}
+
+#[test]
+fn a_dark_frame_expires_the_marker_only_strictly_after_a_nonzero_timeout() {
+    let dark_reason = |timeout_ns: u64, dark_at: u64| {
+        let mut session = ArSession::new(SessionConfig {
+            visual_fallback_timeout_ns: timeout_ns,
+            ..marker_config()
+        });
+        session.resume();
+        let lit = squares(&[(100.0, 120.0, 30.0)]);
+        let locked = session.update(&lit, W, H, SEC, &camera());
+        assert_eq!(locked.camera().tracking_state(), TrackingState::Tracking);
+        session
+            .update(&vec![5_u8; W * H], W, H, dark_at, &camera())
+            .camera()
+            .tracking_failure_reason()
+    };
+    // Exactly `timeout` after the last marker is not yet expired; one nanosecond later it is.
+    assert_eq!(
+        dark_reason(2 * SEC, 3 * SEC),
+        TrackingFailureReason::InsufficientLight
+    );
+    assert_eq!(
+        dark_reason(2 * SEC, 3 * SEC + 1),
+        TrackingFailureReason::MarkerTimeout
+    );
+    // A zero timeout disables expiry altogether.
+    assert_eq!(
+        dark_reason(0, 100 * SEC),
+        TrackingFailureReason::InsufficientLight
+    );
+}
+
+#[test]
+fn a_mean_luma_of_exactly_4_percent_is_not_dark() {
+    // 15 x 17 = 255 pixels, all sampled: a luma sum of 2601 gives 2601 / (255 * 255) = 0.04
+    // exactly, which is not below the 4 % threshold; 2600 is.
+    let frame_with_sum = |sum: usize| {
+        let mut image = vec![10_u8; 255];
+        for pixel in image.iter_mut().take(sum - 2550) {
+            *pixel = 11;
+        }
+        let mut session = ArSession::new(plain_config());
+        session.resume();
+        session.lock_pose(Pose6D::from_parts(
+            UnitQuaternion::identity(),
+            Vector3::new(0.0, 0.0, 1.0),
+        ));
+        let camera = PinholeIntrinsics::new(20.0, 20.0, 7.5, 8.5, 15, 17);
+        let frame = session.update(&image, 15, 17, 1, &camera);
+        (
+            frame.light_estimate().pixel_intensity,
+            frame.camera().tracking_failure_reason(),
+        )
+    };
+    assert_eq!(frame_with_sum(2601), (0.04, TrackingFailureReason::None));
+    assert_eq!(
+        frame_with_sum(2600).1,
+        TrackingFailureReason::InsufficientLight
+    );
+}
+
+#[test]
+fn marker_matching_measures_vertical_jumps_too() {
+    let config = SessionConfig {
+        marker_match_max_px: 50.0,
+        ..marker_config()
+    };
+    let at = |cy: f32| squares(&[(160.0, cy, 30.0)]);
+    let mut session = ArSession::new(config);
+    session.resume();
+    assert!(
+        session
+            .update(&at(100.0), W, H, SEC, &camera())
+            .selected_quad()
+            .is_some()
+    );
+    // 40 px down is within the 50 px radius; a further 60 px is not.
+    assert!(
+        session
+            .update(&at(140.0), W, H, 2 * SEC, &camera())
+            .selected_quad()
+            .is_some()
+    );
+    assert!(
+        session
+            .update(&at(200.0), W, H, 3 * SEC, &camera())
+            .selected_quad()
+            .is_none()
+    );
+}
