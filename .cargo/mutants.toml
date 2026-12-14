@@ -83,4 +83,37 @@ exclude_re = [
   # Equivalent: extents are max - min of dot(p -+ c, t); adding instead of subtracting the
   # centre shifts every value by the same 2 c.t, which cancels.
   '^src/session_geometry\.rs:123:53: replace - with \+ in ',
+
+  # --- quad.rs -------------------------------------------------------------------------------
+  # Equivalent: with `width + 2` the seed scan wraps into columns 0 and 1 of the next row and
+  # visits column width - 2. Columns 0, 1 and width - 1 are never marked by the binarizer, and a
+  # component containing column width - 2 touches the border and is skipped either way.
+  '^src/quad\.rs:169:29: replace - with \+ in detect_quads',
+  # Equivalent: a component that passes fit_quad_to_boundary needs a quad and hull area of at
+  # least 100 px^2, which takes far more than 12 boundary samples (one per border pixel), so the
+  # `boundary.len() < 12` shortcut never changes the result, as `<`, `<=` or `==`.
+  '^src/quad\.rs:179:40: replace < with (==|<=) in detect_quads',
+  # Accepted residual: a planar-quad fit whose reprojection RMSE is exactly 4.0 px.
+  '^src/quad\.rs:332:28: replace < with <= in detect_and_solve_quads',
+  # Equivalent: the shoelace sum is negated exactly (f32 negation commutes with rounding) and the
+  # result is `.abs()`.
+  '^src/quad\.rs:579:11: replace \+= with -= in polygon_area',
+  '^src/quad\.rs:792:11: replace \+= with -= in quad_area',
+  # Equivalent (max_area_quad): hull vertices are distinct (deduplicated at 1e-4), so the
+  # farthest pair has d2 > 0 and a self-pair (`a * 1` start) or a start of 1.0 instead of -1.0
+  # only matters when no pair is farther than 1 px; then every triangle is smaller than 1 px^2
+  # and `best1 <= 1.0` returns None either way.
+  '^src/quad\.rs:630:23: delete - in max_area_quad',
+  '^src/quad\.rs:632:21: replace \+ with \* in max_area_quad',
+  # Equivalent (max_area_quad): the initial i1 / i3 are always overwritten in the k loop (k = i0
+  # gives area 0 > -1), and a start of 1.0 instead of -1.0 only matters when no triangle exceeds
+  # 1 px^2, which returns None either way.
+  '^src/quad\.rs:648:(22|27): replace (\+|%) with (\*|/|\+) in max_area_quad',
+  '^src/quad\.rs:650:(22|27): replace (\+|%) with (\*|/|\+|-) in max_area_quad',
+  '^src/quad\.rs:(649|651):21: delete - in max_area_quad',
+  # Equivalent (max_area_quad): `sign` is exactly +1.0 or -1.0, and x / +-1 == x * +-1 in f32.
+  '^src/quad\.rs:677:41: replace \* with / in max_area_quad',
+  '^src/quad\.rs:679:50: replace \* with / in max_area_quad',
+  # Accepted residual: two fitted edge lines whose determinant is exactly 1e-6 in magnitude.
+  '^src/quad\.rs:728:22: replace < with <= in refine_quad_edges',
 ]

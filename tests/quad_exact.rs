@@ -452,3 +452,61 @@ fn detect_and_solve_returns_poses_sorted_by_area_with_consistent_numbers() {
     // Degenerate marker sizes produce no poses rather than garbage.
     assert!(detect_and_solve_quads(&image, W, H, [0.0, 0.09], &camera, &config).is_empty());
 }
+
+/// `width x height` canvas of 200 with the axis-aligned pixel block `x0..x1` x `y0..y1` set to 40.
+fn block_image(width: usize, height: usize, x: (usize, usize), y: (usize, usize)) -> Vec<u8> {
+    let mut image = vec![200_u8; width * height];
+    for row in y.0..y.1 {
+        image[row * width + x.0..row * width + x.1].fill(40);
+    }
+    image
+}
+
+#[test]
+fn frames_narrower_or_shorter_than_16_pixels_are_refused() {
+    let config = QuadDetectorConfig::default();
+    // A 10 x 30 block fits (and is found) in a 16-pixel-wide or 16-pixel-high frame...
+    let tall = block_image(16, 40, (3, 13), (5, 35));
+    assert_eq!(detect_quads(&tall, 16, 40, &config).len(), 1);
+    let wide = block_image(40, 16, (5, 35), (3, 13));
+    assert_eq!(detect_quads(&wide, 40, 16, &config).len(), 1);
+    // ...but one pixel less in either direction refuses the frame, even though a 9 x 30 block
+    // would be found by the detector itself.
+    let narrow = block_image(15, 40, (3, 12), (5, 35));
+    assert!(detect_quads(&narrow, 15, 40, &config).is_empty());
+    let short = block_image(40, 15, (5, 35), (3, 12));
+    assert!(detect_quads(&short, 40, 15, &config).is_empty());
+}
+
+#[test]
+fn component_area_limits_are_exact_pixel_counts() {
+    // A solid 20 x 20 block in a 64 x 64 frame: with the default 31 x 31 window every block pixel
+    // is darker than its local mean, so the component is exactly 400 pixels. 400 / 4096 is the
+    // exact f32 0.09765625, so both limits can be put exactly on the count.
+    let image = block_image(64, 64, (22, 42), (22, 42));
+    let count = |min_area_px: f32, max_area_fraction: f32| {
+        detect_quads(
+            &image,
+            64,
+            64,
+            &QuadDetectorConfig {
+                min_area_px,
+                max_area_fraction,
+                ..QuadDetectorConfig::default()
+            },
+        )
+        .len()
+    };
+    assert_eq!(count(400.0, 1.0), 1, "area == min is accepted");
+    assert_eq!(count(400.5, 1.0), 0, "a single extra pixel would be needed");
+    assert_eq!(count(0.0, 400.0 / 4096.0), 1, "area == max is accepted");
+    assert_eq!(count(0.0, 399.0 / 4096.0), 0);
+    let found = detect_quads(&image, 64, 64, &QuadDetectorConfig::default());
+    assert!(
+        max_corner_error(
+            &found[0],
+            &[[22.0, 22.0], [42.0, 22.0], [42.0, 42.0], [22.0, 42.0]]
+        ) < 0.05,
+        "{found:?}"
+    );
+}
