@@ -83,9 +83,16 @@ jobs:
       - run: cargo llvm-cov --all-targets --all-features --fail-under-lines 96
 
   # Mutation testing is slow, so only mutants in the lines a pull request changes are tried.
+  # The mutants are split into four shards that run as separate jobs, each with two parallel
+  # cargo-mutants jobs, so no single job approaches GitHub's 6 h job limit (see
+  # docs/MUTATION_RESULTS.md, "CI sharding").
   mutation:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,14 +105,18 @@ jobs:
       # timeouts, and 3 also when both occur, so the exit code alone cannot tell them apart:
       # missed.txt decides. Timeouts alone (mutants that loop forever) pass; any other non-zero
       # code (1 usage error, 4 the unmutated tree fails) is a failure. See docs/MUTATION_RESULTS.md.
-      - name: Mutate the changed lines
+      - name: Mutate the changed lines (shard ${{ matrix.shard }} of 4)
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- src > pr.diff
           rc=0
           # No fixed --timeout: cargo-mutants measures the unmutated test suite and allows each
           # mutant 3x that (at least 120 s), so a slow but finite surviving mutant is reported as
           # MISSED, not hidden as a tolerated TIMEOUT. Only endless loops still time out.
-          cargo mutants --all-features --in-diff pr.diff --timeout-multiplier 3 --minimum-test-timeout 120 || rc=$?
+          # Round-robin sharding spreads every file's mutants over all four shards, so one slow
+          # file does not land in a single shard.
+          cargo mutants --all-features --in-diff pr.diff \
+            --shard ${{ matrix.shard }}/4 --sharding round-robin --jobs 2 \
+            --timeout-multiplier 3 --minimum-test-timeout 120 || rc=$?
           if [ -s mutants.out/missed.txt ]; then
             echo "::error::mutants not caught by any test (add a test, or an exclude_re entry with its reason in .cargo/mutants.toml):"
             cat mutants.out/missed.txt
@@ -122,5 +133,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mutants-out
+          name: mutants-out-shard-${{ matrix.shard }}
           path: mutants.out

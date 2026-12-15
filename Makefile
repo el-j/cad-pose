@@ -4,7 +4,7 @@ CARGO ?= cargo
 ANDROID_BUILD := ./apps/android/scripts/build-android.sh
 
 .PHONY: help fmt fmt-check lint fix test test-layout test-msrv docs package check quality
-.PHONY: examples pnp synthetic ar multi-object depth-align linux native-apps android coverage mutate bench
+.PHONY: examples pnp synthetic ar multi-object depth-align articulated markerless linux native-apps android coverage mutate bench
 .PHONY: clean update audit deny
 
 help: ## Show available tasks
@@ -64,7 +64,7 @@ check: fmt-check lint test test-layout docs package native-apps ## Run all fast 
 
 quality: check coverage mutate ## Run release, coverage, and mutation gates
 
-examples: pnp synthetic ar multi-object depth-align ## Build and run every synthetic example
+examples: pnp synthetic ar multi-object depth-align articulated markerless ## Build and run every example
 
 pnp: ## Run PnP and quad example
 	$(CARGO) run --release --example pnp_and_quad
@@ -80,6 +80,12 @@ multi-object: ## Run external-detector multi-object adapter example
 
 depth-align: ## Run depth point-cloud to CAD alignment example
 	$(CARGO) run --release --example cad_depth_alignment
+
+articulated: ## Run articulated (hinged) model tracking example
+	$(CARGO) run --release --example articulated_arm
+
+markerless: ## Run markerless (detector keypoint) pose example
+	$(CARGO) run --release --example markerless_pose
 
 native-apps: ## Test the shared, Linux, and Android Rust layers
 	$(CARGO) test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
@@ -97,9 +103,13 @@ coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 96 --lcov --output-path target/llvm-cov/lcov.info
 
 # Like CI, only MISSED mutants fail: exit code 3 (timeouts only) passes, and missed.txt decides
-# because 27.1.0 also exits 3 when missed mutants and timeouts occur together.
+# because 27.1.0 also exits 3 when missed mutants and timeouts occur together. MUTATE_ARGS adds
+# flags, e.g. the CI selection: git diff origin/main...HEAD -- src > pr.diff, then
+# make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/4 --sharding round-robin" (shards 0 to 3).
+MUTATE_JOBS ?= 4
+MUTATE_ARGS ?=
 mutate: ## Run mutation tests (requires cargo-mutants); fails only on missed mutants
-	rc=0; $(CARGO) mutants --all-features --jobs 4 --timeout-multiplier 3 --minimum-test-timeout 120 || rc=$$?; \
+	rc=0; $(CARGO) mutants --all-features --jobs $(MUTATE_JOBS) --timeout-multiplier 3 --minimum-test-timeout 120 $(MUTATE_ARGS) || rc=$$?; \
 	if [ -s mutants.out/missed.txt ]; then cat mutants.out/missed.txt; exit 1; fi; \
 	case "$$rc" in 0|3) ;; *) exit "$$rc" ;; esac
 
