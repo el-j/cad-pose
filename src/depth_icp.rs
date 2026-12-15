@@ -173,6 +173,9 @@ impl PointModel {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DepthIcpConfig {
     /// Maximum nearest-neighbor correspondence distance in pose units. Default: `0.05`.
+    ///
+    /// NaN is rejected with [`PoseError::NonFiniteInput`]. A zero, negative or infinite value
+    /// falls back to the default.
     pub max_correspondence_distance: f32,
     /// Huber transition distance in pose units. Default: `0.01`.
     pub robust_delta: f32,
@@ -204,8 +207,12 @@ impl Default for DepthIcpConfig {
 }
 
 /// Unit-independent diagnostics for a 3D alignment fit.
+///
+/// Produced by [`refine_depth_icp`]. The struct is `#[non_exhaustive]`, so a later release can add
+/// a diagnostic without breaking callers; its fields stay public and writable.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct AlignmentQuality {
     /// Number of accepted source/target correspondences.
     pub inliers: usize,
@@ -250,8 +257,12 @@ impl AlignmentQuality {
 }
 
 /// Result of [`refine_depth_icp`].
+///
+/// The struct is `#[non_exhaustive]`, so a later release can add a field without breaking
+/// callers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct DepthIcpResult {
     /// Refined model-to-depth-coordinate rigid pose.
     pub pose: Pose6D,
@@ -272,6 +283,19 @@ pub struct DepthIcpResult {
 /// Depth points and model coordinates must use the same unit system, and the initial pose must be
 /// close enough for nearest-neighbor correspondence. For a broad initialization basin, call this
 /// method from several application-provided seeds and select the best quality.
+///
+/// # Errors
+///
+/// - [`PoseError::EmptyPointModel`] or [`PoseError::EmptyDepthPoints`] for an empty input.
+/// - [`PoseError::NonFiniteInput`] for a non-finite or larger than `1e15` model or depth
+///   coordinate, a non-finite initial pose, or a NaN
+///   [`max_correspondence_distance`](DepthIcpConfig::max_correspondence_distance).
+/// - [`PoseError::TooManyPointComparisons`] when `model points * depth points` exceeds
+///   [`max_correspondence_checks`](DepthIcpConfig::max_correspondence_checks).
+/// - [`PoseError::InsufficientInliers`] when fewer than `max(min_inliers, 3)` model points have
+///   a depth point within the correspondence distance, at the start or during the fit.
+/// - [`PoseError::DegenerateGeometry`] when the matched points cannot fix a rotation (for
+///   example, all on one line).
 pub fn refine_depth_icp(
     model: &PointModel,
     depth_points: &[[f32; 3]],
@@ -306,6 +330,9 @@ pub fn refine_depth_icp(
             .iter()
             .all(|value| value.is_finite())
     {
+        return Err(PoseError::NonFiniteInput);
+    }
+    if config.max_correspondence_distance.is_nan() {
         return Err(PoseError::NonFiniteInput);
     }
 

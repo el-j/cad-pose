@@ -62,6 +62,9 @@ use serde::{Deserialize, Serialize};
 
 /// How a [`Joint`] lets its child part move relative to its parent part.
 ///
+/// The enum is `#[non_exhaustive]`: a later release may add a kind (a prismatic joint, say), so a
+/// `match` outside this crate needs a wildcard arm.
+///
 /// ```
 /// use cad_pose::JointKind;
 ///
@@ -69,6 +72,7 @@ use serde::{Deserialize, Serialize};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
 pub enum JointKind {
     /// The child is rigidly attached: it never moves relative to the parent. Its limits must
     /// both be `0.0`, and its angle is ignored (it still takes a slot in the angle vector).

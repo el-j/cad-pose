@@ -42,29 +42,29 @@ const POSE_DOF: usize = 6;
 const OBSERVATION_JOINT: &str = "observation joint does not exist";
 const OBSERVATION_INDEX: &str = "observation mount index is out of range";
 
-/// Result of [`refine_articulated`].
+/// Result of [`refine_articulated`] and [`refine_articulated_with_mounts`].
+///
+/// Only the solver builds it: the struct is `#[non_exhaustive]`, so a later release can add a
+/// field without breaking callers. Its fields are read like this:
 ///
 /// ```
-/// use cad_pose::{ArticulatedSolution, Pose6D, RefinedPose};
+/// use cad_pose::ArticulatedSolution;
 ///
-/// let refined = RefinedPose {
-///     pose: Pose6D::identity(),
-///     mean_residual_px: 0.4,
-///     inlier_ratio: 1.0,
-///     inliers: 120,
-///     converged: true,
-///     initial_robust_cost: 80.0,
-///     final_robust_cost: 12.0,
-/// };
-/// let solution = ArticulatedSolution {
-///     root: refined.pose,
-///     angles: vec![0.6],
-///     at_limit: vec![false],
-///     refined,
-/// };
-/// assert!(solution.refined.improved());
+/// /// The joints the solver left against a limit, as `(joint index, angle)`.
+/// fn pinned_joints(solution: &ArticulatedSolution) -> Vec<(usize, f32)> {
+///     solution
+///         .angles
+///         .iter()
+///         .zip(&solution.at_limit)
+///         .enumerate()
+///         .filter(|(_, (_, at_limit))| **at_limit)
+///         .map(|(index, (angle, _))| (index, *angle))
+///         .collect()
+/// }
+/// # let _ = pinned_joints;
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArticulatedSolution {
     /// Refined object-to-camera pose of the root part (equal to `refined.pose`).
     pub root: Pose6D,

@@ -226,14 +226,23 @@ fn depth_icp_enforces_brute_force_work_bound() {
 
 #[test]
 fn alignment_quality_rejects_non_finite_score_inputs() {
-    let quality = cad_pose::AlignmentQuality {
-        inliers: 1,
-        model_points: 1,
-        inlier_fraction: 1.0,
-        target_coverage: 1.0,
-        rmse: f32::NAN,
-        max_residual: 0.0,
-        observability: 1.0,
-    };
+    // `AlignmentQuality` is non-exhaustive, so outside the crate it comes from a fit; its public
+    // fields can still be overwritten.
+    let model = irregular_model();
+    let depth = model
+        .points
+        .iter()
+        .map(|point| point.position)
+        .collect::<Vec<_>>();
+    let mut quality = refine_depth_icp(&model, &depth, Pose6D::identity(), &Default::default())
+        .expect("an exact fit")
+        .quality;
+    quality.inliers = 1;
+    quality.model_points = 1;
+    quality.inlier_fraction = 1.0;
+    quality.target_coverage = 1.0;
+    quality.rmse = f32::NAN;
+    quality.max_residual = 0.0;
+    quality.observability = 1.0;
     assert_eq!(quality.score(0.01), 0.0);
 }

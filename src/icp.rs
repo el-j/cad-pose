@@ -160,7 +160,14 @@ pub fn refine_edge_icp_with_config(
 /// An outline point is matched exactly like an edge point (same distance field, same Cauchy or
 /// Huber weight, same orientation weight); this constant only sets how much it counts. At `1.0`
 /// every visible point, crease or outline, counts the same.
+///
+/// This is the current value, not a stability promise: a later release may tune it.
 pub const OUTLINE_WEIGHT: f32 = 1.0;
+
+// Two `.cargo/mutants.toml` exclusions (`* -> /` in `contribution` and `eval_robust_cost`) are
+// equivalent mutants only while every per-point scale is exactly 1.0. Changing the weight must
+// fail the build here until those exclusions are deleted.
+const _: () = assert!(OUTLINE_WEIGHT == 1.0, "update .cargo/mutants.toml");
 
 /// Refines an initial 6DoF pose like [`refine_edge_icp_with_config`], matching the outline of a
 /// smooth part as well as its creases.
