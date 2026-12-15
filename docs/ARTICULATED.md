@@ -120,9 +120,31 @@ let _ = MountObservation { joint_id: 1, mount_index: 0, pixel: [10.0, 10.0], wei
 - **Silhouette without occlusion.** The outline is chosen by the stored face-normal winding of
   the mesh. There is no occlusion test: an outline edge hidden behind another part still
   contributes.
+- **Creases on the outline count twice.** An interior crease edge is sampled by both the
+  `EdgeModel` and the `ContourModel`. While it lies on the outline it is matched twice, so it
+  weighs double in the fit, and `RefinedPose::inliers` is inflated. `inlier_ratio` and
+  `mean_residual_px` lean toward those points, because both the inlier count and the
+  visible-point count include the duplicates. The same holds for
+  `refine_edge_icp_with_contour`. The duplicates are not removed yet; tune acceptance thresholds
+  on these statistics with this in mind, and expect the numbers to change when they are.
 - **Edges excluded from `ContourModel`.** Boundary-only edges (one adjacent triangle) and edges
   with duplicated vertices are not in it; boundary edges stay in the `EdgeModel`.
 - **Cost.** A dense factorisation is done per iteration: `O((6 + m)^3)` for `m` movable
-  joints, on top of `O(n · (6 + d))` for the points.
+  joints, on top of `O(n · (6 + d))` for the points. There is no hard cap on the joint count.
+  As a guide, stay below about 1 000 movable joints per solve, and far fewer for per-frame
+  tracking. Measured on one root with `N` revolute cuboid children (release build, Apple
+  silicon, one `refine_articulated` call):
+
+  | Joints `N` | Time | Peak memory |
+  | ---: | ---: | ---: |
+  | 250 | 0.24 s | 13 MB |
+  | 500 | 0.53 s | 22 MB |
+  | 1 000 | 1.5 s | 41 MB |
+  | 3 000 | 20.3 s | 159 MB |
+
+  Above about 1 000 joints the time grows roughly with the cube of `N` (10 000 joints would take
+  about 12 minutes). For a large assembly, solve only the joints that can move in the current
+  view: a `JointKind::Fixed` joint, or a revolute joint locked with `min_rad == max_rad` at its
+  current angle, is not an unknown and adds nothing to the factorisation.
 
 See also [Mutation testing results](MUTATION_RESULTS.md) for what the tests pin down.

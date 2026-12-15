@@ -21,11 +21,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   together, with angle clamping and `at_limit` flags.
 - `refine_articulated_with_mounts` and `MountObservation`: observed mount points as weighted
   reprojection residuals (the weight is unitless; tens are typical).
-- `PoseError::InvalidJoint { reason }`, returned for an invalid articulated model or mount
-  observation. `PoseError` is `#[non_exhaustive]`, so a new variant is not a breaking change for
-  callers that already match with a wildcard arm.
+- Four `PoseError` variants. `PoseError` is `#[non_exhaustive]`, so a new variant is not a
+  breaking change for callers that already match with a wildcard arm.
+  - `EmptyPointModel`: `refine_depth_icp` got a `PointModel` with no usable points.
+  - `EmptyDepthPoints`: `refine_depth_icp` got an empty depth point cloud.
+  - `TooManyPointComparisons { limit, got }`: the brute-force correspondence pass of
+    `refine_depth_icp` would exceed `DepthIcpConfig::max_correspondence_checks`.
+  - `InvalidJoint { reason }`: an invalid articulated model or mount observation.
 - `icp::OUTLINE_WEIGHT` (`1.0`): the weight of an outline point relative to a crease edge point
-  in `refine_edge_icp_with_contour` and the articulated solver.
+  in `refine_edge_icp_with_contour` and the articulated solver. The value is the current tuning,
+  not a stability promise; a compile-time assertion ties it to the mutation-test configuration.
+- The output types `ArticulatedSolution`, `DepthIcpResult` and `AlignmentQuality`, and the enum
+  `JointKind`, are `#[non_exhaustive]` from their first release: later fields and joint kinds can
+  be added without a breaking change. Outside the crate they cannot be built with a struct
+  literal (their fields stay public and writable), and a `match` on `JointKind` needs a wildcard
+  arm.
 - `docs/ARTICULATED.md` guide and the `articulated_arm` example (run in CI by
   `tests/articulated_example.rs`).
 
@@ -36,6 +46,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   mutants (timeouts alone pass). Whole-crate and whole-branch results are in
   `docs/MUTATION_RESULTS.md`.
 - Minimum supported Rust version is unchanged (1.88).
+- `refine_depth_icp` rejects a NaN `DepthIcpConfig::max_correspondence_distance` with
+  `PoseError::NonFiniteInput`. It used to fall back silently to the default `0.05`. Zero,
+  negative and infinite values still fall back to the default, as before.
+- CI `mutation` job: the mutants are split into four round-robin shards that run as separate
+  jobs with two parallel cargo-mutants jobs each, so a large pull request stays well inside
+  GitHub's 6 h job limit. `make mutate` takes `MUTATE_ARGS` (for example the CI's `--in-diff`
+  and `--shard` flags) and `MUTATE_JOBS`.
+- `make examples` runs all seven examples (`articulated_arm` and `markerless_pose` were missing).
 
 ### Fixed
 
@@ -48,6 +66,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   alone; mounts weigh about 4x more at the coarse pyramid level (costs and guards are evaluated
   at the fine level, so the result is never worse than the start); outlines use stored
   face-normal winding with no occlusion test. See "Known limits" in `docs/ARTICULATED.md`.
+- A crease that lies on the outline is matched twice by `refine_edge_icp_with_contour` and the
+  articulated solver: once as an `EdgeModel` point and once as a `ContourModel` outline point.
+  Such points count double in the fit and in the statistics of `RefinedPose`: `inliers` is
+  inflated, and `inlier_ratio` and `mean_residual_px` lean toward the duplicated points (both the
+  inlier count and the visible-point count include them, so a matched crease pushes the ratio
+  toward 1). The duplicates are not removed yet. Acceptance thresholds on these statistics should be tuned on this behaviour;
+  removing the duplicates later will change the reported numbers.
 
 ## [0.3.2] - 2026-12-13
 
