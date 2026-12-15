@@ -61,6 +61,45 @@ A timeout is a mutant that makes a loop never end, for example `index += step` t
 `index *= step` with `index = 0`. The tests cannot finish, so such a mutant cannot be "caught"
 by a failing assertion.
 
+### CI sharding
+
+The `mutation` job is a matrix of four shards (`--shard k/4` for k = 0 to 3). Each shard is a
+separate GitHub job with its own 6 h limit, and runs two cargo-mutants jobs in parallel
+(`--jobs 2`). `--sharding round-robin` deals mutant `i` to shard `i % 4`, so the mutants of
+every file are spread over all four shards. The default (`slice`) would give one shard a
+contiguous run of mutants, for example the slow articulated solver. `fail-fast: false` lets
+every shard finish, and each shard uploads its own `mutants-out-shard-<k>` artifact. Each shard
+applies the missed-mutant rule above to its own `mutants.out`, so the workflow fails if any
+shard has a MISSED mutant. A shard that receives no mutants (a small diff) exits 0. The baseline
+build and test run once per shard, as part of that shard's time.
+
+Why four shards: before this change the job ran every mutant serially. Measured locally
+(Apple silicon, 4 parallel jobs, loaded machine) the full suite costs about 16 s per mutant and
+job, and a single mutant on the slow depth-ICP lines took 70-80 s with the full suite. The diff
+of this branch against `origin/main` (`v0.3.2`) has 1066 mutants (most in `depth_icp.rs`,
+`icp.rs`, `articulated/solve.rs` and `quad.rs`). Serially that is about 4.7 h at the local rate,
+and a GitHub runner is slower. With four shards of about 267 mutants and two jobs each, a shard
+needs roughly an eighth of the serial time: about 35 min at the local rate, or about 2 h if a
+runner is three times slower. That leaves a wide margin under 6 h. Check
+`cargo mutants --list --in-diff pr.diff --shard k/4 --sharding round-robin` to see what one
+shard gets; the four lists together are exactly the unsharded list (checked for this branch:
+1066 = 267 + 267 + 266 + 266).
+
+`make mutate` uses the same flags, with `MUTATE_JOBS` (default 4) for `--jobs` and
+`MUTATE_ARGS` for extra flags. The CI selection for shard 0, for example:
+
+```sh
+git diff origin/main...HEAD -- src > pr.diff
+make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/4 --sharding round-robin" MUTATE_JOBS=2
+```
+
+The diff base is `origin/<base>` (the remote branch), as before. A local `main` with unpushed
+commits does not change it: those commits are part of the pull request's diff and are mutated
+too. When this was written, local `main` had four commits that were not on `origin/main`
+(`29d0eb2`, `10bcfc6`, `f3f08c6` and `51eaaf6`, the last one adding depth ICP), which is why the
+diff has 1066 mutants and not the 686 of the "Final whole-branch run" below (whose base was
+`51eaaf6`).
+
 ## Results per file
 
 "Excluded" counts the mutants excluded by the patterns this round added to `.cargo/mutants.toml` (61 patterns, 92 mutants). The columns are
@@ -271,6 +310,11 @@ A step edge with model points at exactly known distances. It checks:
 - A repeated keypoint id keeps its most confident detection.
 
 ### `tests/session_exact.rs`
+
+(Since the release-hardening round, the marker tests below (hit distance on a tilted marker,
+the marker 3x3 point-cloud grid, unlocked frames, dark-frame expiry, 4 % luma and vertical
+marker jumps) are in `tests/session_markers.rs`, moved verbatim to keep each file under 1000
+lines.)
 
 - Exact hit distance on a 50°-tilted marker.
 - The CAD reference plane passes through the model centroid.
@@ -601,6 +645,77 @@ line-anchored exclusions in `.cargo/mutants.toml` shift the same way.
 
 Other results of the final round: `cargo llvm-cov --all-targets --all-features
 --fail-under-lines 96` exits 0 with 98.33 % line coverage.
+
+## Later round: release hardening (depth ICP)
+
+`depth_icp.rs` (depth point-cloud registration) predates the branch base `51eaaf6` of the rounds
+above and had never been mutation-tested. A first in-diff run (`v0.3.2...HEAD`, only the
+`depth_icp` and `error` test targets) found **90 missed of 248**, including whole function
+bodies (`correspondence_cost`, `robust_weight`, `fit_rigid`, `AlignmentQuality::score`).
+
+Tests added (`tests/depth_icp_exact.rs` and, for `PointModel` sampling,
+`tests/depth_icp_sampling.rs`; both new, public API only). The fixtures use dyadic
+coordinates and Pythagorean offsets (triples scaled by 1/16), so squared distances, distances
+and costs are exact in `f32` and are compared with `assert_eq!`:
+
+- One fixed pose (`max_iterations: 0`) with four matched points at 2/16, 3/16, 5/16 and 7/16:
+  exact initial and final cost on both Huber branches (and at the branch point), exact `rmse`,
+  `max_residual`, `inlier_fraction`, `target_coverage`; `observability` 0.5 in closed form.
+  The gate is inclusive (a match exactly at the gate is kept, one ulp below it is dropped), and
+  a model point 0.5 away is outside a 7/16 gate but inside a mangled `d + d` or `d / d` gate.
+- An exact nearest-neighbour tie goes to the first depth point, which changes the coverage.
+  Observability of an off-centre point set against the closed-form 2 x 2 eigenvalues.
+- One weighted rigid fit in closed form: symmetric pairs shifted along z by 1/8 (weight 1) and
+  1/2 (weight 1/2) move the pose by exactly 1/5, not the unweighted 1/4.
+- A tangential (twisting) match with weight 1/2 turns the fit about z by `atan(1/6)`, not the
+  unweighted `atan(1/4)` or the inverted `atan(1/3)`.
+- An exact rigid motion of an off-centre model is recovered by one fit (within 2e-6) and
+  converges on exactly the second iteration; a start on the truth converges on the first.
+- The acceptance loop: a candidate that pulls a distant point into the gate is refused and the
+  loop stops after one iteration with the start kept bit for bit; a candidate that lowers the
+  cost by only about 2.5e-6 relative (below the 1e-5 slack) is accepted.
+- Settings: NaN `max_correspondence_distance` is `NonFiniteInput` (new); zero, negative and
+  infinite gates and deltas fall back to the defaults; `min_inliers` exactly met passes and one
+  more fails; the floor of three; the work bound is inclusive and `0` means the default
+  16 000 000 (checked against 4 001 x 4 000 points); coordinates of exactly `1e15` are accepted
+  and the next `f32` above is rejected, for depth and model points; a non-finite start pose.
+- `AlignmentQuality::score` against the documented weighted sum (four cases), both clamps, and
+  `0.0` for each unusable field and for zero, negative and non-finite scales.
+- Sampling: exact barycentric grids on an off-origin triangle in all three vertex orders, the
+  unit normal and its flip, the spacing (and its 1 cm fallback) and the budget-derived
+  subdivision cap, the exact point budget across triangles and sub-meshes with tags, and every
+  skipped-triangle case (out-of-range index, zero area, NaN, above `1e15`, and finite corners
+  whose cross product overflows).
+- Robust weights that underflow to zero (a subnormal delta) give `DegenerateGeometry`.
+
+Six mutants are excluded in `.cargo/mutants.toml`, with the reasons there:
+
+| Mutant | Kind | Why |
+| --- | --- | --- |
+| `398:27` `candidate > current * (1 + 1e-5)` → `>=` | accepted residual | exact f32 tie with the slackened cost; both slack directions are tested |
+| `505:34` `!finite(total) \|\| total <= 0` → `&&` | equivalent | the total weight is always finite; at 0 the mutant divides by zero, and the NaN covariance is refused by `nearest_rotation` |
+| `514:78`, `515:79` centring `-` → `+` on one side | equivalent | the other factor is centred, so the extra term is (weighted sum of centred vectors) x centroid = 0 |
+| `521:9` first `\|\|` of the singular-value guard → `&&` | equivalent | an infinite s0 fails `s1 <= s0 * 1e-6`; a NaN one makes `nearest_rotation` refuse the matrix; a finite s0 <= 0 is a zero matrix |
+| `570:20` scatter `+=` → `-=` in `measure_quality` | equivalent | negation keeps the singular values |
+
+No mutant exposed wrong behaviour. One behaviour was changed on purpose (not a mutant): a NaN
+`max_correspondence_distance` used to fall back silently to `0.05` and is now rejected.
+
+Results (`-f src/depth_icp.rs`, the whole file, which is entirely in the PR diff):
+
+- Iteration run, depth test targets only (`-- --test depth_icp --test depth_icp_exact --test
+  error`, `--jobs 6`): 248 mutants before the exclusions, then **242 tested: 207 caught,
+  0 missed, 0 timeouts, 35 unviable** (10 min).
+- Final run, full suite, CI flags: FINAL_PLACEHOLDER
+
+Other changes of this round that move anchors: the `const _: () = assert!(OUTLINE_WEIGHT ==
+1.0)` and the stability note on `OUTLINE_WEIGHT` add 7 lines above every `icp.rs` anchor, so
+each moved by +7 (`429` → `436`, ..., `824` → `831`). `cargo mutants --list` with and without
+`--no-config` excludes exactly the same 18 mutants before and after (17 in `icp.rs`, shifted by
+7, and `articulated/solve.rs:879:28`, which did not move: the `ArticulatedSolution` doctest was
+rewritten with the same number of lines). The assertion makes the build fail if
+`OUTLINE_WEIGHT` changes, so the two exclusions that need it to be `1.0` cannot silently
+become wrong.
 
 ## Honest limits
 

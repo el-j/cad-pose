@@ -171,6 +171,32 @@ exclude_re = [
   '^src/icp\.rs:605:9: replace \* with / in contribution',
   '^src/icp\.rs:831:77: replace \* with / in eval_robust_cost',
 
+  # --- depth_icp.rs --------------------------------------------------------------------------
+  # Accepted residual: `candidate_cost > current_cost * (1 + 1e-5)` vs `>=` differs only on an
+  # exact f32 tie between the candidate cost and the slackened current cost. Both slack
+  # directions are tested (a_candidate_that_lowers_the_cost_only_slightly_is_still_accepted and
+  # a_candidate_that_raises_the_cost_is_rejected_and_the_loop_stops in depth_icp_exact.rs).
+  '^src/depth_icp\.rs:398:27: replace > with >= in refine_depth_icp',
+  # Equivalent: every robust weight is 1 or delta / d with 0 < delta < d <= the gate, and at most
+  # 2^20 weights (one per model point) of at most 1 are summed, so the total is finite and >= 0.
+  # When it is 0 (all weights underflow, see weights_that_underflow_to_zero_are_degenerate) the
+  # `&&` mutant goes on to divide by zero, the centroids and the covariance become NaN, and
+  # `nearest_rotation` refuses a non-finite matrix: None either way.
+  '^src/depth_icp\.rs:505:34: replace \|\| with && in fit_rigid',
+  # Equivalent: the cross-covariance sums w (t_i - t_c)(s_i - s_c)^T. Since the weighted sum of
+  # w (t_i - t_c) is zero (and likewise for s), adding the centroid on one side instead of
+  # subtracting it adds (sum of w (t_i - t_c)) s_c^T = 0, up to rounding.
+  '^src/depth_icp\.rs:514:78: replace - with \+ in fit_rigid',
+  '^src/depth_icp\.rs:515:79: replace - with \+ in fit_rigid',
+  # Equivalent: with `&&`, a non-finite first singular value is no longer refused here, but
+  # then either `s1 <= inf * 1e-6` refuses it (infinite), or the covariance has a NaN and
+  # `nearest_rotation` refuses a non-finite matrix (NaN). A finite s0 <= 0 means a zero matrix,
+  # whose s1 = 0 <= 0 is refused by the last test anyway.
+  '^src/depth_icp\.rs:521:9: replace \|\| with && in fit_rigid',
+  # Equivalent: negating the scatter matrix leaves its singular values unchanged, and only the
+  # ratio of two of them is used.
+  '^src/depth_icp\.rs:570:20: replace \+= with -= in measure_quality',
+
   # --- session.rs ----------------------------------------------------------------------------
   # Equivalent: a frame only reports Tracking after a valid-intrinsics update (so the intrinsics
   # check is redundant there), and a non-finite u or v gives a NaN ray, which fails every
