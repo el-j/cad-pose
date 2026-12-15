@@ -63,41 +63,49 @@ by a failing assertion.
 
 ### CI sharding
 
-The `mutation` job is a matrix of four shards (`--shard k/4` for k = 0 to 3). Each shard is a
+The `mutation` job is a matrix of six shards (`--shard k/6` for k = 0 to 5). Each shard is a
 separate GitHub job with its own 6 h limit, and runs two cargo-mutants jobs in parallel
-(`--jobs 2`). `--sharding round-robin` deals mutant `i` to shard `i % 4`, so the mutants of
-every file are spread over all four shards. The default (`slice`) would give one shard a
+(`--jobs 2`). `--sharding round-robin` deals mutant `i` to shard `i % 6`, so the mutants of
+every file are spread over all six shards. The default (`slice`) would give one shard a
 contiguous run of mutants, for example the slow articulated solver. `fail-fast: false` lets
 every shard finish, and each shard uploads its own `mutants-out-shard-<k>` artifact. Each shard
 applies the missed-mutant rule above to its own `mutants.out`, so the workflow fails if any
 shard has a MISSED mutant. A shard that receives no mutants (a small diff) exits 0. The baseline
 build and test run once per shard, as part of that shard's time.
 
-Why four shards: before this change the job ran every mutant serially. Measured locally
-(Apple silicon, 4 parallel jobs, loaded machine) the full suite costs about 16 s per mutant and
-job, and a single mutant on the slow depth-ICP lines took 70-80 s with the full suite. The diff
-of this branch against `origin/main` (`v0.3.2`) has 1066 mutants (most in `depth_icp.rs`,
-`icp.rs`, `articulated/solve.rs` and `quad.rs`). Serially that is about 4.7 h at the local rate,
-and a GitHub runner is slower. With four shards of about 267 mutants and two jobs each, a shard
-needs roughly an eighth of the serial time: about 35 min at the local rate, or about 2 h if a
-runner is three times slower. That leaves a wide margin under 6 h. Check
-`cargo mutants --list --in-diff pr.diff --shard k/4 --sharding round-robin` to see what one
-shard gets; the four lists together are exactly the unsharded list (checked for this branch:
-1066 = 267 + 267 + 266 + 266).
+Why six shards. Before this change the job ran every mutant serially. The diff of this branch
+against `origin/main` (`v0.3.2`) has 1060 mutants after the exclusions (most in `depth_icp.rs`,
+`icp.rs`, `articulated/solve.rs` and `quad.rs`). Measured locally on Apple silicon with
+4 parallel jobs:
+- the 686-mutant branch run below cost about 16 s per mutant and job, since most caught
+  mutants fail early;
+- the final `depth_icp.rs` run cost about 41 s per mutant and job (242 mutants in 41 min,
+  unmutated suite 51 s). Every depth mutant waits for the slow `articulated_*` test binaries,
+  which run first.
+
+That puts the whole diff at about 248 x 41 s + 812 x 16 s, or about 6.5 h serially, before any
+runner slowdown. Six shards with two jobs each, assuming two jobs give only about 1.5x on a
+4-vCPU runner whose tests are already multi-threaded, need about 6.5 h / 6 / 1.5, which is
+about 45 min at the local rate and about 2.2 h on a runner three times slower. That is under
+the 6 h limit with a wide margin. Four shards would have needed about 3.2 h on such a runner.
+These are estimates; the first real pull request run gives the actual figure. Check
+`cargo mutants --list --in-diff pr.diff --shard k/6 --sharding round-robin` to see what one
+shard gets. For this branch the six lists together are exactly the unsharded list:
+1060 = 4 x 177 + 2 x 176.
 
 `make mutate` uses the same flags, with `MUTATE_JOBS` (default 4) for `--jobs` and
 `MUTATE_ARGS` for extra flags. The CI selection for shard 0, for example:
 
 ```sh
 git diff origin/main...HEAD -- src > pr.diff
-make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/4 --sharding round-robin" MUTATE_JOBS=2
+make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/6 --sharding round-robin" MUTATE_JOBS=2
 ```
 
 The diff base is `origin/<base>` (the remote branch), as before. A local `main` with unpushed
 commits does not change it: those commits are part of the pull request's diff and are mutated
 too. When this was written, local `main` had four commits that were not on `origin/main`
 (`29d0eb2`, `10bcfc6`, `f3f08c6` and `51eaaf6`, the last one adding depth ICP), which is why the
-diff has 1066 mutants and not the 686 of the "Final whole-branch run" below (whose base was
+diff has 1060 mutants (1066 before the depth-ICP exclusions) and not the 686 of the "Final whole-branch run" below (whose base was
 `51eaaf6`).
 
 ## Results per file
@@ -706,7 +714,10 @@ Results (`-f src/depth_icp.rs`, the whole file, which is entirely in the PR diff
 - Iteration run, depth test targets only (`-- --test depth_icp --test depth_icp_exact --test
   error`, `--jobs 6`): 248 mutants before the exclusions, then **242 tested: 207 caught,
   0 missed, 0 timeouts, 35 unviable** (10 min).
-- Final run, full suite, CI flags: FINAL_PLACEHOLDER
+- Final run, full suite, CI flags (`--all-features --timeout-multiplier 3
+  --minimum-test-timeout 120 --jobs 4`), after `nalgebra 0.35` was restored: unmutated
+  baseline 35 s build and 51 s test (timeout 155 s); **242 tested: 207 caught, 0 missed,
+  0 timeouts, 35 unviable** in 41 min, exit code 0.
 
 Other changes of this round that move anchors: the `const _: () = assert!(OUTLINE_WEIGHT ==
 1.0)` and the stability note on `OUTLINE_WEIGHT` add 7 lines above every `icp.rs` anchor, so
@@ -744,5 +755,6 @@ become wrong.
   Check with `cargo mutants --list` with and without `--no-config`.
 - The whole-branch run was made on a loaded machine; the timeout is derived from the unmutated
   suite (138 s) and so is stable, but wall-clock times here are upper bounds.
-- The documentation round was tested on Rust 1.88 (MSRV) and 1.100.1 (newest stable installed
+- The documentation round was tested on Rust 1.88 (the MSRV then; it is 1.89 since the
+  release-hardening round restored `nalgebra 0.35`) and 1.100.1 (newest stable installed
   and the pinned toolchain). A run on 1.99.1 was started and stopped, not completed.

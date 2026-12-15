@@ -105,7 +105,7 @@ coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 # Like CI, only MISSED mutants fail: exit code 3 (timeouts only) passes, and missed.txt decides
 # because 27.1.0 also exits 3 when missed mutants and timeouts occur together. MUTATE_ARGS adds
 # flags, e.g. the CI selection: git diff origin/main...HEAD -- src > pr.diff, then
-# make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/4 --sharding round-robin" (shards 0 to 3).
+# make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/6 --sharding round-robin" (shards 0 to 5).
 MUTATE_JOBS ?= 4
 MUTATE_ARGS ?=
 mutate: ## Run mutation tests (requires cargo-mutants); fails only on missed mutants

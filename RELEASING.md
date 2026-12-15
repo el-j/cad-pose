@@ -19,8 +19,8 @@
    examples, licenses, README, and source.
 6. Merge the release commit into `main` through a pull request whose CI is green, the
    `mutation` job included. That job runs only on pull requests. It mutates the lines in
-   `git diff origin/<base>...HEAD -- src`, split into four shards of two parallel jobs each
-   (`--shard k/4 --sharding round-robin --jobs 2`), and fails only on MISSED mutants. For a
+   `git diff origin/<base>...HEAD -- src`, split into six shards of two parallel jobs each
+   (`--shard k/6 --sharding round-robin --jobs 2`), and fails only on MISSED mutants. For a
    local run of the same selection, see `make mutate` and `docs/MUTATION_RESULTS.md`.
 
    The diff base is the remote `origin/<base>`, not a local branch. Commits on a local `main`

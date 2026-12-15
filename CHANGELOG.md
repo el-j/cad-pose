@@ -57,7 +57,7 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
 - `refine_depth_icp` rejects a NaN `DepthIcpConfig::max_correspondence_distance` with
   `PoseError::NonFiniteInput`. It used to fall back silently to the default `0.05`. Zero,
   negative and infinite values still fall back to the default, as before.
-- CI `mutation` job: the mutants are split into four round-robin shards that run as separate
+- CI `mutation` job: the mutants are split into six round-robin shards that run as separate
   jobs with two parallel cargo-mutants jobs each, so a large pull request stays well inside
   GitHub's 6 h job limit. `make mutate` takes `MUTATE_ARGS` (for example the CI's `--in-diff`
   and `--shard` flags) and `MUTATE_JOBS`.
