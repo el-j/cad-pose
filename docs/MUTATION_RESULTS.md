@@ -377,7 +377,8 @@ Design choices that leave no boundary mutant to exclude:
   no mutant for it. Its error line is the one line of the file that coverage does not reach
   (it would need more than 4 billion parts).
 
-Tests (`tests/articulated_model.rs`, new):
+Tests (`tests/articulated.rs`, new; first named `articulated_model.rs`, renamed so that
+`make test-layout` finds one test file per `src/*.rs` module):
 
 - Forward kinematics against hand computation: a two-link arm, a three-link arm whose
   composition order is checked by a point that would land elsewhere if reversed, translated and
@@ -483,7 +484,7 @@ Tests added:
   - the hold rule at limits, all cases;
   - `stepped`;
   - `PointSource::Parts` equal to the merged model's points.
-- `src/articulated.rs` (unit) and `tests/articulated_model.rs`: `part_poses_into`,
+- `src/articulated.rs` (unit) and `tests/articulated.rs`: `part_poses_into`,
   `parent_link`, `moved_point`, the accessors, and the `1e15` root-pose bound on every
   component, on both sides.
 
