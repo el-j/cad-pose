@@ -10,7 +10,7 @@ Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no
 `cad-pose` aligns known triangle meshes and fiducial markers to grayscale camera frames. It is aimed at AR, robotics, inspection, and prototyping on desktop, mobile ARM, and other Rust-capable targets.
 
 > [!NOTE]
-> The crate is currently at the `0.3.x` maturity level. Its APIs and numerical behavior may still evolve, so pin a compatible version and validate accuracy against your camera, depth sensor, model scale, and operating conditions before production use.
+> The crate is currently at the `0.4.x` maturity level. Its APIs and numerical behavior may still evolve, so pin a compatible version and validate accuracy against your camera, depth sensor, model scale, and operating conditions before production use.
 
 ## What it provides
 
@@ -27,7 +27,7 @@ Pure-Rust 3D CAD model-based 6DoF pose tracking with zero C/C++ dependencies, no
 cargo add cad-pose
 ```
 
-The minimum supported Rust version of the library is **1.88**, tested in CI. Development, the
+The minimum supported Rust version of the library is **1.89**, tested in CI. Development, the
 demo apps and releases use the pinned **1.100.1** toolchain (`rust-toolchain.toml`).
 
 ## Quick start

@@ -35,8 +35,8 @@ test: ## Run all crate targets and feature configurations
 	$(CARGO) test --all-targets --all-features
 	$(CARGO) test --all-targets --no-default-features
 
-test-msrv: ## Test the library on its declared Rust 1.88 MSRV, the demos on their pinned 1.100.1
-	$(CARGO) +1.88 test --all-targets --all-features
+test-msrv: ## Test the library on its declared Rust 1.89 MSRV, the demos on their pinned 1.100.1
+	$(CARGO) +1.89 test --all-targets --all-features
 	$(CARGO) +1.100.1 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/linux/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/android-rust/Cargo.toml --all-targets

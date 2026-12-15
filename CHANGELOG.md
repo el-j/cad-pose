@@ -4,7 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - Unreleased
+
+The version is 0.4.0 because this release adds public API (the project rule for 0.x is that API
+changes raise the minor version). `cargo semver-checks` against the published 0.3.2 finds no
+breaking change: the item-level API is purely additive, and `nalgebra` stays at `0.35`, the
+version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) are unchanged.
 
 ### Added
 
@@ -45,7 +50,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   unmutated suite (`--timeout-multiplier 3 --minimum-test-timeout 120`), and fails on missed
   mutants (timeouts alone pass). Whole-crate and whole-branch results are in
   `docs/MUTATION_RESULTS.md`.
-- Minimum supported Rust version is unchanged (1.88).
+- Minimum supported Rust version: **1.89**. The published 0.3.2 declared `rust-version =
+  "1.100.1"`, so the declared minimum is lowered from 1.100.1 to 1.89 (every toolchain that
+  built 0.3.2 still builds 0.4.0). 1.89 is the floor because `nalgebra 0.35` requires it. The
+  CI `msrv` job tests `cargo +1.89 test --all-targets --all-features`.
 - `refine_depth_icp` rejects a NaN `DepthIcpConfig::max_correspondence_distance` with
   `PoseError::NonFiniteInput`. It used to fall back silently to the default `0.05`. Zero,
   negative and infinite values still fall back to the default, as before.
