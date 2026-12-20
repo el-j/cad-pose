@@ -178,6 +178,7 @@ pub struct DepthIcpConfig {
     /// falls back to the default.
     pub max_correspondence_distance: f32,
     /// Huber transition distance in pose units. Default: `0.01`.
+    /// A zero, negative, infinite or NaN value falls back to the default.
     pub robust_delta: f32,
     /// Maximum ICP iterations. Default: `30`.
     pub max_iterations: usize,
@@ -187,8 +188,10 @@ pub struct DepthIcpConfig {
     /// Minimum matched model points required to solve and accept a fit. Default: `8`.
     pub min_inliers: usize,
     /// Stop when translation change is below this value. Default: `1e-5`.
+    /// A zero, negative, infinite or NaN value falls back to the default.
     pub translation_tolerance: f32,
     /// Stop when rotation change is below this many radians. Default: `1e-4`.
+    /// A zero, negative, infinite or NaN value falls back to the default.
     pub rotation_tolerance_rad: f32,
 }
 

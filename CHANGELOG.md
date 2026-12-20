@@ -14,7 +14,10 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
 ### Added
 
 - `PointModel`, deterministic triangle/sub-mesh surface sampling, robust `refine_depth_icp`,
-  and `AlignmentQuality` for CAD-to-depth point-cloud pose registration.
+  and `AlignmentQuality` for CAD-to-depth point-cloud pose registration. A NaN
+  `DepthIcpConfig::max_correspondence_distance` is rejected with `PoseError::NonFiniteInput`;
+  zero, negative, infinite or NaN values of the other distance and tolerance settings, and
+  zero, negative or infinite gates, fall back to the documented defaults.
 - `cad_depth_alignment` example and a Criterion benchmark for synthetic depth-to-CAD alignment.
 - `ContourModel` and `ContourConfig`: interior-edge samples (under a point budget, spread evenly
   over the whole mesh) from which the outline for a viewpoint is selected, and
@@ -54,9 +57,6 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
   "1.100.1"`, so the declared minimum is lowered from 1.100.1 to 1.89 (every toolchain that
   built 0.3.2 still builds 0.4.0). 1.89 is the floor because `nalgebra 0.35` requires it. The
   CI `msrv` job tests `cargo +1.89 test --all-targets --all-features`.
-- `refine_depth_icp` rejects a NaN `DepthIcpConfig::max_correspondence_distance` with
-  `PoseError::NonFiniteInput`. It used to fall back silently to the default `0.05`. Zero,
-  negative and infinite values still fall back to the default, as before.
 - CI `mutation` job: the mutants are split into six round-robin shards that run as separate
   jobs with two parallel cargo-mutants jobs each, so a large pull request stays well inside
   GitHub's 6 h job limit. `make mutate` takes `MUTATE_ARGS` (for example the CI's `--in-diff`
@@ -66,6 +66,12 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
 ### Fixed
 
 - `FitQuality::score` returned NaN for a NaN `min_inlier_fraction`; it now returns `0.0`.
+- The nearest-rotation step shared by the PnP initializers and the Kabsch alignment refuses a
+  non-finite matrix, so non-finite intermediate data makes those initializers fail instead of
+  returning a pose with NaN components.
+- `solve_identified_marker` rejects a marker definition with a non-positive `size_xy` component
+  up front with `PoseError::DegenerateGeometry`, before the planar solve runs on a degenerate
+  quad.
 
 ### Behaviour notes
 
@@ -79,8 +85,9 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
   Such points count double in the fit and in the statistics of `RefinedPose`: `inliers` is
   inflated, and `inlier_ratio` and `mean_residual_px` lean toward the duplicated points (both the
   inlier count and the visible-point count include them, so a matched crease pushes the ratio
-  toward 1). The duplicates are not removed yet. Acceptance thresholds on these statistics should be tuned on this behaviour;
-  removing the duplicates later will change the reported numbers.
+  toward 1). The duplicates are not removed yet. Acceptance thresholds on these statistics
+  should be tuned on this behaviour; removing the duplicates later will change the reported
+  numbers.
 
 ## [0.3.2] - 2026-12-13
 

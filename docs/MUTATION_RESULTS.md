@@ -6,7 +6,7 @@ The test suite must fail for every mutant that changes behaviour.
 
 This page records the round that brought the crate to a "near-clean" state (December 2026):
 every surviving mutant is now either killed by an exact-value test or excluded in
-[`.cargo/mutants.toml`](../.cargo/mutants.toml) with a written reason.
+`.cargo/mutants.toml` (in the repository root) with a written reason.
 
 ## How to run it
 
@@ -673,6 +673,10 @@ and costs are exact in `f32` and are compared with `assert_eq!`:
   a model point 0.5 away is outside a 7/16 gate but inside a mangled `d + d` or `d / d` gate.
 - An exact nearest-neighbour tie goes to the first depth point, which changes the coverage.
   Observability of an off-centre point set against the closed-form 2 x 2 eigenvalues.
+- Observability is taken about the centroid of the matched points only: four off-centre
+  matched points plus two unmatched model points give the closed-form 0.550; dividing the
+  matched sum by all six model points gives 0.574 (checked by hand mutation; cargo-mutants does
+  not generate that mutant).
 - One weighted rigid fit in closed form: symmetric pairs shifted along z by 1/8 (weight 1) and
   1/2 (weight 1/2) move the pose by exactly 1/5, not the unweighted 1/4.
 - A tangential (twisting) match with weight 1/2 turns the fit about z by `atan(1/6)`, not the
@@ -696,15 +700,18 @@ and costs are exact in `f32` and are compared with `assert_eq!`:
   whose cross product overflows).
 - Robust weights that underflow to zero (a subnormal delta) give `DegenerateGeometry`.
 
-Six mutants are excluded in `.cargo/mutants.toml`, with the reasons there:
+Six mutants are excluded in `.cargo/mutants.toml`, with the reasons there. (Line numbers as in
+the file now; three doc lines added on `DepthIcpConfig` fields later moved each anchor by +3
+from the numbers first recorded, 398 → 401 and so on, checked with `--list` with and without
+`--no-config`.)
 
 | Mutant | Kind | Why |
 | --- | --- | --- |
-| `398:27` `candidate > current * (1 + 1e-5)` → `>=` | accepted residual | exact f32 tie with the slackened cost; both slack directions are tested |
-| `505:34` `!finite(total) \|\| total <= 0` → `&&` | equivalent | the total weight is always finite; at 0 the mutant divides by zero, and the NaN covariance is refused by `nearest_rotation` |
-| `514:78`, `515:79` centring `-` → `+` on one side | equivalent | the other factor is centred, so the extra term is (weighted sum of centred vectors) x centroid = 0 |
-| `521:9` first `\|\|` of the singular-value guard → `&&` | equivalent | an infinite s0 fails `s1 <= s0 * 1e-6`; a NaN one makes `nearest_rotation` refuse the matrix; a finite s0 <= 0 is a zero matrix |
-| `570:20` scatter `+=` → `-=` in `measure_quality` | equivalent | negation keeps the singular values |
+| `401:27` `candidate > current * (1 + 1e-5)` → `>=` | accepted residual | exact f32 tie with the slackened cost; both slack directions are tested |
+| `508:34` `!finite(total) \|\| total <= 0` → `&&` | equivalent | the total weight is always finite; at 0 the mutant divides by zero, and the NaN covariance is refused by `nearest_rotation` |
+| `517:78`, `518:79` centring `-` → `+` on one side | accepted residual | the other factor is centred, so the extra term is (weighted sum of centred vectors) x centroid, which is 0 only up to rounding: in f32 that sum is a few ulps, so the rotation may differ in its last bits, below any test tolerance |
+| `524:9` first `\|\|` of the singular-value guard → `&&` | equivalent | an infinite s0 fails `s1 <= s0 * 1e-6`; a NaN one makes `nearest_rotation` refuse the matrix; a finite s0 <= 0 is a zero matrix |
+| `573:20` scatter `+=` → `-=` in `measure_quality` | equivalent | negation keeps the singular values |
 
 No mutant exposed wrong behaviour. One behaviour was changed on purpose (not a mutant): a NaN
 `max_correspondence_distance` used to fall back silently to `0.05` and is now rejected.
