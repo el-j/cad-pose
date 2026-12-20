@@ -325,6 +325,65 @@ fn ties_go_to_the_first_depth_point_and_coverage_counts_distinct_points() {
         "observability",
     );
 }
+/// Closed-form observability of a planar (z = 0) point set: the square root of the ratio of the
+/// two eigenvalues of its 2 x 2 scatter matrix about its own centroid.
+fn planar_observability(points: &[[f64; 2]]) -> f64 {
+    let n = points.len() as f64;
+    let mx = points.iter().map(|p| p[0]).sum::<f64>() / n;
+    let my = points.iter().map(|p| p[1]).sum::<f64>() / n;
+    let sxx = points
+        .iter()
+        .map(|p| (p[0] - mx) * (p[0] - mx))
+        .sum::<f64>();
+    let syy = points
+        .iter()
+        .map(|p| (p[1] - my) * (p[1] - my))
+        .sum::<f64>();
+    let sxy = points
+        .iter()
+        .map(|p| (p[0] - mx) * (p[1] - my))
+        .sum::<f64>();
+    let half_trace = 0.5 * (sxx + syy);
+    let radius = (0.25 * (sxx - syy) * (sxx - syy) + sxy * sxy).sqrt();
+    ((half_trace - radius) / (half_trace + radius)).sqrt()
+}
+
+#[test]
+fn observability_is_taken_about_the_centroid_of_the_matched_points_only() {
+    // Four off-centre matched points and two unmatched model points. The scatter must be taken
+    // about the mean of the four matched points (divided by 4, not by the 6 model points).
+    let model = PointModel::from_points(&[
+        [1.0, 1.0, 0.0],
+        [3.0, 1.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [2.5, 2.0, 0.0],
+        [9.0, 9.0, 9.0],
+        [-9.0, 9.0, -9.0],
+    ]);
+    let depth = [
+        [1.0, 1.0, 0.25],
+        [3.0, 1.0, 0.25],
+        [1.0, 2.0, 0.25],
+        [2.5, 2.0, 0.25],
+    ];
+    let config = DepthIcpConfig {
+        max_correspondence_distance: 0.5,
+        robust_delta: 1.0,
+        max_iterations: 0,
+        min_inliers: 4,
+        ..DepthIcpConfig::default()
+    };
+    let quality = refine_depth_icp(&model, &depth, identity(), &config)
+        .expect("four matches")
+        .quality;
+    assert_eq!(quality.inliers, 4);
+    assert_eq!(quality.model_points, 6);
+    let matched = [[1.0, 1.0], [3.0, 1.0], [1.0, 2.0], [2.5, 2.0]];
+    let expected = planar_observability(&matched);
+    assert_close(quality.observability, expected, 1e-6, "observability");
+    // With the matched sum divided by all six model points instead (a hand mutation of
+    // `measure_quality`), the result is 0.574 instead of 0.550.
+}
 
 // --- Fixture C: one weighted rigid fit with a closed-form answer ----------------------------
 
