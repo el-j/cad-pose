@@ -15,7 +15,7 @@ The remaining items are evidence/coverage limits rather than known correctness f
 | Rust tests | Met | all-feature and no-default-feature suites pass |
 | Package verification | Met | `cargo package --allow-dirty` packages and verifies 0.3.2 from a clean generated crate copy |
 | Public documentation | Met for warnings | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` passes |
-| Line coverage | Measured and gated at 95 % | 97.53 % lines (118/4778 missed), 97.59 % regions, 99.10 % functions |
+| Line coverage | Measured and gated at 95 % | 97.47 % lines (125/4933 missed), 97.51 % regions, 98.85 % functions |
 | Mutation testing | Concrete findings resolved; whole-crate score not proven | 23/23 `is_valid` mutants and the reported distance-threshold mutant are caught |
 | Physical Android scenarios | Measured on one device | Xiaomi 2406APNFAG, Android 16, arm64-v8a |
 | Universal device/end-to-end coverage | Not proven | emulator/device matrices and additional OEM hardware are not covered |
@@ -149,7 +149,8 @@ The unreleased 0.3.x work adds a first depth-sensor registration path without ex
 loading or semantic inference:
 
 - deterministic triangle and tagged-submesh sampling into `PointModel`;
-- robust nearest-neighbor, Huber-weighted point-to-point ICP from a coarse initial pose;
+- robust nearest-neighbor, Huber-weighted point-to-point and CAD-normal point-to-plane ICP from a
+  coarse initial pose, with automatic metric fallback;
 - a configurable brute-force correspondence-work bound for hostile or dense point clouds;
 - reusable `AlignmentQuality` support, target coverage, residual, observability, and score fields;
 - explicit errors for empty models/clouds, non-finite input, insufficient correspondences, and

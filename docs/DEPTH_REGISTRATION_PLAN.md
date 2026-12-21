@@ -37,6 +37,9 @@ semantic detection, neural networks, or application-specific pose search.
 - Find nearest depth correspondences for each transformed model sample.
 - Reject correspondences beyond a configurable distance.
 - Use Huber-weighted Kabsch rigid alignment.
+- Optionally use CAD triangle normals for point-to-plane linearized SE(3) updates.
+- Automatically fall back to Kabsch when the point model lacks enough valid normals.
+- Report which metric produced the accepted final fit.
 - Iterate until translation/rotation tolerances converge or the iteration bound is reached.
 - Bound brute-force nearest-neighbor work to a configurable comparison budget; dense sensor clouds
   must be downsampled.
@@ -112,12 +115,11 @@ twelve-point synthetic fit.
 These build on, but are not silently included in, the completed point-to-point path:
 
 1. Add a depth-frame adapter that converts aligned `depth + intrinsics + pose` into meter points.
-2. Add point-to-plane ICP when depth normals are available.
-3. Add spatial indexing to scale nearest-neighbor registration beyond small/mid-sized point models.
-4. Add application-selected multi-start seeds for symmetrical objects.
-5. Add an RGB+depth combined refinement recipe after independent RGB and depth matches have passed
+2. Add spatial indexing to scale nearest-neighbor registration beyond small/mid-sized point models.
+3. Add application-selected multi-start seeds for symmetrical objects.
+4. Add an RGB+depth combined refinement recipe after independent RGB and depth matches have passed
    their own quality gates.
-6. Add optional bundle adjustment only if multi-view tracking requirements justify the added API
+5. Add optional bundle adjustment only if multi-view tracking requirements justify the added API
    complexity.
 
 Semantic object recognition, ONNX execution, YOLO/NMS, CAD file parsing, and sensor SDK integration
