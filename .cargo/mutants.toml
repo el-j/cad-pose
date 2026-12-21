@@ -21,6 +21,12 @@ exclude_re = [
   "replace \\* with \\+ in solve_pnp_ransac$",
   "replace < with == in (init_epnp|init_planar_pnp)$",
   "replace < with <= in init_epnp$",
+  # Multi-start gate and tie-break in `solve_pnp`: `>` vs `>=` on the exact tuning constant
+  # MULTISTART_RMSE_PX, and `<` vs `<=` between two refined fits with bit-identical RMSE. Both
+  # are exact floating-point boundaries that no constructible input lands on, and when they
+  # tie, the fit is equally good either way.
+  '^src/pnp\.rs:178:38: replace > with >= in solve_pnp$',
+  '^src/pnp\.rs:182:45: replace < with <= in solve_pnp$',
   # Damping schedule of Levenberg-Marquardt: growth factors 10x vs 20x change convergence speed,
   # not the minimum reached within the iteration budget on well-posed problems.
   "replace \\*= with \\+= in refine_pnp_lm$",
