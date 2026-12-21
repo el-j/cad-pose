@@ -1,16 +1,25 @@
 [package]
 name = "cad-pose"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.89"
 license = "Apache-2.0"
-description = "Pure-Rust 3D CAD model-based 6DoF pose tracking: EPnP, O(N) Distance Transform, and Huber-weighted SE(3) Edge-ICP with zero C/C++ dependencies"
+description = "Pure-Rust CAD model-based 6DoF pose tracking: EPnP, distance-transform Edge-ICP with outlines, articulated (hinged) models, and depth point-cloud registration, with zero C/C++ dependencies"
 repository = "https://github.com/el-j/cad-pose"
 documentation = "https://docs.rs/cad-pose"
 readme = "README.md"
 keywords = ["ar", "computer-vision", "pnp", "icp", "pose-estimation"]
 categories = ["computer-vision", "graphics", "mathematics"]
-exclude = ["/apps", "/.github"]
+# Development-only files: internal plans and audits, the mutation-test configuration and the
+# pinned development toolchain. Nothing in the package needs them.
+exclude = [
+    "/apps",
+    "/.github",
+    "/.cargo",
+    "/rust-toolchain.toml",
+    "/docs/AUDIT_0.3.2.md",
+    "/docs/DEPTH_REGISTRATION_PLAN.md",
+]
 
 [features]
 default = ["glam"]

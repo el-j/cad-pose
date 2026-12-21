@@ -10,8 +10,8 @@ android {
         applicationId = "com.cadpose.demo"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 6
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -38,4 +38,6 @@ dependencies {
     implementation("androidx.camera:camera-core:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

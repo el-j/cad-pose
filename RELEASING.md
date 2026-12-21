@@ -12,9 +12,21 @@
    make audit
    ```
 
-4. Build and run every example with `cargo run --release --example <name>`.
-5. Inspect the package list with `cargo package --list` and verify that it contains all three examples, licenses, README, and source.
-6. Merge the release commit into `main`.
+4. Build and run every example: `make examples` runs all seven (`pnp_and_quad`,
+   `synthetic_track`, `ar_session_demo`, `multi_object_adapter`, `cad_depth_alignment`,
+   `articulated_arm` and `markerless_pose`) with `cargo run --release --example <name>`.
+5. Inspect the package list with `cargo package --list` and verify that it contains all seven
+   examples, licenses, README, and source.
+6. Merge the release commit into `main` through a pull request whose CI is green, the
+   `mutation` job included. That job runs only on pull requests. It mutates the lines in
+   `git diff origin/<base>...HEAD -- src`, split into six shards of two parallel jobs each
+   (`--shard k/6 --sharding round-robin --jobs 2`), and fails only on MISSED mutants. For a
+   local run of the same selection, see `make mutate` and `docs/MUTATION_RESULTS.md`.
+
+   The diff base is the remote `origin/<base>`, not a local branch. Commits on a local `main`
+   that were never pushed are therefore part of the pull request's diff and go through the
+   mutation gate. If such commits are pushed to `main` directly instead, they never meet the
+   gate. Choose the order on purpose.
 7. Create and push the annotated version tag:
 
    ```bash

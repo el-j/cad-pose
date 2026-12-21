@@ -152,7 +152,57 @@ pub fn detect_quads(
     let max_area_fraction = config.max_area_fraction.clamp(0.0, 1.0);
     let min_fill_ratio = config.min_fill_ratio.clamp(0.0, 1.0);
 
-    // 1. Build 2D integral image `(width + 1) x (height + 1)` for O(1) local-mean thresholding.
+    // 1. Local-mean thresholding, then 2. connected components of the dark pixels.
+    let binary = adaptive_binarize(
+        gray,
+        width,
+        height,
+        config.window_radius.max(3),
+        config.threshold_offset,
+    );
+    let mut visited = vec![0u8; n];
+    let mut queue: Vec<(usize, usize)> = Vec::new();
+    let max_area = (n as f32) * max_area_fraction;
+    let mut quads = Vec::new();
+
+    for sy in 2..(height - 2) {
+        for sx in 2..(width - 2) {
+            let sidx = sy * width + sx;
+            if binary[sidx] == 0 || visited[sidx] != 0 {
+                continue;
+            }
+            let blob = flood_blob(&binary, &mut visited, &mut queue, width, height, (sx, sy));
+            let comp_area = blob.area as f32;
+            if blob.touches_border
+                || comp_area < min_area_px
+                || comp_area > max_area
+                || blob.boundary.len() < 12
+            {
+                continue;
+            }
+
+            if let Some(corners) = fit_quad_to_boundary(&blob.boundary, min_fill_ratio) {
+                quads.push(corners);
+            }
+        }
+    }
+
+    quads
+}
+
+/// Marks pixel `(x, y)` with `1` when `gray + offset` is below the mean of the
+/// `(2 radius + 1)^2` window around it, clipped to the image. The mean is the integer floor of
+/// the window sum over the clipped window area, read from an integral image in O(1). The one-pixel
+/// frame of the image is never marked. Requires `width, height >= 2` and `gray.len() >= width *
+/// height`.
+fn adaptive_binarize(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    offset: i32,
+) -> Vec<u8> {
+    // Integral image `(width + 1) x (height + 1)`: entry (x, y) sums the pixels above-left of it.
     let iw = width + 1;
     let mut integral = vec![0u32; iw * (height + 1)];
     for y in 0..height {
@@ -166,95 +216,103 @@ pub fn detect_quads(
         }
     }
 
-    let r = config.window_radius.max(3);
-    let mut binary = vec![0u8; n];
+    let mut binary = vec![0u8; width * height];
     for y in 1..(height - 1) {
-        let y0 = y.saturating_sub(r);
-        let y1 = (y + r + 1).min(height);
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius + 1).min(height);
         for x in 1..(width - 1) {
-            let x0 = x.saturating_sub(r);
-            let x1 = (x + r + 1).min(width);
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius + 1).min(width);
             let area = ((x1 - x0) * (y1 - y0)) as u32;
             let sum = integral[y1 * iw + x1] + integral[y0 * iw + x0]
                 - integral[y0 * iw + x1]
                 - integral[y1 * iw + x0];
             let mean = (sum / area.max(1)) as i32;
-            if i32::from(gray[y * width + x]) + config.threshold_offset < mean {
+            if i32::from(gray[y * width + x]) + offset < mean {
                 binary[y * width + x] = 1;
             }
         }
     }
+    binary
+}
 
-    // 2. BFS connected components on dark foreground pixels, keeping boundary pixels per blob.
-    let mut visited = vec![0u8; n];
-    let mut queue: Vec<(usize, usize)> = Vec::new();
-    let max_area = (n as f32) * max_area_fraction;
-    let mut quads = Vec::new();
+/// One 4-connected component of dark pixels.
+struct Blob {
+    /// Number of pixels in the component.
+    area: usize,
+    /// `true` when any pixel lies in the outer two rows or columns of the image.
+    touches_border: bool,
+    /// One sample per border pixel (a pixel with at least one background 4-neighbour), placed
+    /// half a pixel from the pixel centre along the unit vector toward its background neighbours
+    /// (opposite neighbours cancel; a pixel whose neighbours all cancel keeps its centre).
+    boundary: Vec<[f32; 2]>,
+}
 
-    for sy in 2..(height - 2) {
-        for sx in 2..(width - 2) {
-            let sidx = sy * width + sx;
-            if binary[sidx] == 0 || visited[sidx] != 0 {
-                continue;
+/// Breadth-first flood fill of the dark component that contains `seed`, marking it in `visited`.
+///
+/// `seed` must be dark, unvisited and at least one pixel inside the frame; `binary` must never
+/// mark the one-pixel frame (as [`adaptive_binarize`] guarantees), so no neighbour lookup leaves
+/// the image.
+fn flood_blob(
+    binary: &[u8],
+    visited: &mut [u8],
+    queue: &mut Vec<(usize, usize)>,
+    width: usize,
+    height: usize,
+    seed: (usize, usize),
+) -> Blob {
+    visited[seed.1 * width + seed.0] = 1;
+    queue.clear();
+    queue.push(seed);
+    let mut head = 0usize;
+    let mut touches_border = false;
+    let mut boundary: Vec<[f32; 2]> = Vec::new();
+
+    while head < queue.len() {
+        let (x, y) = queue[head];
+        head += 1;
+        if x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2 {
+            touches_border = true;
+        }
+        let mut is_border = false;
+        let mut ox = 0.0_f32;
+        let mut oy = 0.0_f32;
+        for (nx, ny, dx, dy) in [
+            (x - 1, y, -1.0_f32, 0.0_f32),
+            (x + 1, y, 1.0_f32, 0.0_f32),
+            (x, y - 1, 0.0_f32, -1.0_f32),
+            (x, y + 1, 0.0_f32, 1.0_f32),
+        ] {
+            let nidx = ny * width + nx;
+            if binary[nidx] == 0 {
+                is_border = true;
+                ox += dx;
+                oy += dy;
+            } else if visited[nidx] == 0 {
+                visited[nidx] = 1;
+                queue.push((nx, ny));
             }
-            visited[sidx] = 1;
-            queue.clear();
-            queue.push((sx, sy));
-            let mut head = 0usize;
-            let mut touches_border = false;
-            let mut boundary: Vec<[f32; 2]> = Vec::new();
-
-            while head < queue.len() {
-                let (x, y) = queue[head];
-                head += 1;
-                if x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2 {
-                    touches_border = true;
-                }
-                let mut is_border = false;
-                let mut ox = 0.0_f32;
-                let mut oy = 0.0_f32;
-                for (nx, ny, dx, dy) in [
-                    (x - 1, y, -1.0_f32, 0.0_f32),
-                    (x + 1, y, 1.0_f32, 0.0_f32),
-                    (x, y - 1, 0.0_f32, -1.0_f32),
-                    (x, y + 1, 0.0_f32, 1.0_f32),
-                ] {
-                    let nidx = ny * width + nx;
-                    if binary[nidx] == 0 {
-                        is_border = true;
-                        ox += dx;
-                        oy += dy;
-                    } else if visited[nidx] == 0 {
-                        visited[nidx] = 1;
-                        queue.push((nx, ny));
-                    }
-                }
-                if is_border {
-                    // Place boundary sample at the exact midpoint between dark pixel and background.
-                    let norm = (ox * ox + oy * oy).sqrt().max(1.0);
-                    boundary.push([
-                        x as f32 + 0.5 + 0.5 * (ox / norm),
-                        y as f32 + 0.5 + 0.5 * (oy / norm),
-                    ]);
-                }
-            }
-
-            let comp_area = queue.len() as f32;
-            if touches_border
-                || comp_area < min_area_px
-                || comp_area > max_area
-                || boundary.len() < 12
-            {
-                continue;
-            }
-
-            if let Some(corners) = fit_quad_to_boundary(&boundary, min_fill_ratio) {
-                quads.push(corners);
-            }
+        }
+        if is_border {
+            // `ox` and `oy` are each -1, 0 or 1 (opposite background neighbours cancel), so the
+            // offset direction has length sqrt(2) for a corner pixel and 1 (or 0) otherwise.
+            let norm = if ox != 0.0 && oy != 0.0 {
+                std::f32::consts::SQRT_2
+            } else {
+                1.0
+            };
+            boundary.push([
+                x as f32 + 0.5 + 0.5 * (ox / norm),
+                y as f32 + 0.5 + 0.5 * (oy / norm),
+            ]);
         }
     }
 
-    quads
+    Blob {
+        area: queue.len(),
+        touches_border,
+        boundary,
+    }
 }
 
 /// Detects dark fiducial quads and immediately solves their 6DoF pose via [`solve_planar_quad`],
@@ -291,17 +349,33 @@ pub fn solve_identified_marker(
     definition: MarkerDefinition,
     intrinsics: &PinholeIntrinsics,
 ) -> Result<DetectedQuad, crate::PoseError> {
-    if observation.id != definition.id {
-        return Err(crate::PoseError::MarkerIdMismatch {
-            expected: definition.id,
-            got: observation.id,
-        });
+    if definition.size_xy[0] <= 0.0 || definition.size_xy[1] <= 0.0 {
+        return Err(crate::PoseError::DegenerateGeometry);
     }
-    let solved = solve_planar_quad(definition.size_xy, &observation.corners, intrinsics)?;
+    let hx = definition.size_xy[0] * 0.5;
+    let hy = definition.size_xy[1] * 0.5;
+    let model_points = [
+        [-hx, -hy, 0.0],
+        [hx, -hy, 0.0],
+        [hx, hy, 0.0],
+        [-hx, hy, 0.0],
+    ];
+    let solution = solve_identified_shape(
+        IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: &observation.corners,
+        },
+        IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: &model_points,
+        },
+        intrinsics,
+        crate::RansacConfig::default(),
+    )?;
     Ok(DetectedQuad {
         corners: observation.corners,
-        pose: solved.pose,
-        rmse_px: solved.rmse_px,
+        pose: solution.pnp.pose,
+        rmse_px: solution.pnp.rmse_px,
         area_px: quad_area(&observation.corners),
     })
 }
@@ -312,16 +386,21 @@ pub fn solve_identified_marker_model(
     definition: MarkerModelDefinition,
     intrinsics: &PinholeIntrinsics,
 ) -> Result<IdentifiedMarkerSolution, PoseError> {
-    if observation.id != definition.id {
-        return Err(PoseError::MarkerIdMismatch {
-            expected: definition.id,
-            got: observation.id,
-        });
-    }
-    let pnp = solve_pnp(&definition.corners_3d, &observation.corners, intrinsics)?;
+    let solution = solve_identified_shape(
+        IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: &observation.corners,
+        },
+        IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: &definition.corners_3d,
+        },
+        intrinsics,
+        crate::RansacConfig::default(),
+    )?;
     Ok(IdentifiedMarkerSolution {
         id: observation.id,
-        pnp,
+        pnp: solution.pnp,
         corners: observation.corners,
         area_px: quad_area(&observation.corners),
     })
@@ -336,29 +415,37 @@ pub fn solve_identified_markers(
     definitions: &[MarkerModelDefinition],
     intrinsics: &PinholeIntrinsics,
 ) -> Result<Vec<IdentifiedMarkerSolution>, PoseError> {
-    let mut definitions_by_id = HashMap::new();
-    for definition in definitions {
-        if definitions_by_id
-            .insert(definition.id, *definition)
-            .is_some()
-        {
-            return Err(PoseError::DuplicateMarkerId { id: definition.id });
-        }
-    }
-    let mut seen_observations = HashMap::new();
-    let mut ordered = Vec::with_capacity(observations.len());
-    for observation in observations {
-        if seen_observations.insert(observation.id, ()).is_some() {
-            return Err(PoseError::DuplicateMarkerId { id: observation.id });
-        }
-        let definition = definitions_by_id
-            .get(&observation.id)
-            .ok_or(PoseError::UnknownMarkerDefinition { id: observation.id })?;
-        ordered.push(solve_identified_marker_model(
-            *observation,
-            *definition,
-            intrinsics,
-        )?);
+    let shapes: Vec<_> = observations
+        .iter()
+        .map(|observation| IdentifiedShapeObservation {
+            id: observation.id,
+            points_2d: observation.corners.as_slice(),
+        })
+        .collect();
+    let models: Vec<_> = definitions
+        .iter()
+        .map(|definition| IdentifiedShapeDefinition {
+            id: definition.id,
+            points_3d: definition.corners_3d.as_slice(),
+        })
+        .collect();
+    let solved =
+        solve_identified_shapes(&shapes, &models, intrinsics, crate::RansacConfig::default())?;
+    let observed_corners: HashMap<_, _> = observations
+        .iter()
+        .map(|observation| (observation.id, observation.corners))
+        .collect();
+    let mut ordered = Vec::with_capacity(solved.len());
+    for solution in solved {
+        let corners = observed_corners
+            .get(&solution.id)
+            .ok_or(PoseError::UnknownMarkerDefinition { id: solution.id })?;
+        ordered.push(IdentifiedMarkerSolution {
+            id: solution.id,
+            pnp: solution.pnp,
+            corners: *corners,
+            area_px: quad_area(corners),
+        });
     }
     ordered.sort_unstable_by_key(|solution| solution.id);
     Ok(ordered)
@@ -439,6 +526,10 @@ pub fn solve_identified_shapes(
     Ok(solved)
 }
 
+/// Smallest share of the quad area that each corner's triangle (corner plus its two neighbours)
+/// must hold; below it the "corner" lies on an edge and the shape is a triangle, not a quad.
+const MIN_CORNER_TRIANGLE_FRACTION: f32 = 0.03;
+
 fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Option<[[f32; 2]; 4]> {
     let hull = convex_hull(boundary);
     if hull.len() < 4 {
@@ -450,6 +541,20 @@ fn fit_quad_to_boundary(boundary: &[[f32; 2]], min_quad_hull_ratio: f32) -> Opti
     let area = quad_area(&raw_quad);
     let h_area = polygon_area(&hull);
     if area < 100.0 || h_area < 100.0 {
+        return None;
+    }
+    // Every corner must be a real corner. A triangle still yields four hull vertices (one of them
+    // sits on an edge), but the triangle formed by that vertex and its neighbours is degenerate.
+    // In a real quad, each corner triangle holds a sizeable share of the quad area (half for a
+    // rectangle, still far above this floor under strong perspective).
+    let twice_area = 2.0 * area;
+    let flattest = (0..4)
+        .map(|i| {
+            let (p, c, n) = (raw_quad[(i + 3) % 4], raw_quad[i], raw_quad[(i + 1) % 4]);
+            ((c[0] - p[0]) * (n[1] - p[1]) - (c[1] - p[1]) * (n[0] - p[0])).abs() / twice_area
+        })
+        .fold(f32::INFINITY, f32::min);
+    if flattest < MIN_CORNER_TRIANGLE_FRACTION {
         return None;
     }
     // A true quad covers ~100% of its convex hull; circles cover at most 2/pi ≈ 63.6%.
@@ -755,5 +860,340 @@ mod tests {
         let tiny = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         assert!(refine_quad_edges(&boundary, &tiny).is_none());
         assert!(refine_quad_edges(&[], &quad).is_none());
+    }
+
+    fn pts(raw: &[(f32, f32)]) -> Vec<[f32; 2]> {
+        raw.iter().map(|&(x, y)| [x, y]).collect()
+    }
+
+    #[test]
+    fn polygon_area_and_hull_handle_triangles_and_near_duplicates_exactly() {
+        // Three vertices are already a polygon (the `< 3` guard is not `<= 3`).
+        assert_eq!(polygon_area(&[[0.0, 0.0], [4.0, 0.0], [0.0, 3.0]]), 6.0);
+
+        // A single point is its own hull; three points come back in hull (not sorted) order.
+        assert_eq!(convex_hull(&[[3.0, 4.0]]), vec![[3.0, 4.0]]);
+        assert_eq!(
+            convex_hull(&pts(&[(0.0, 0.0), (5.0, 5.0), (10.0, 0.0)])),
+            pts(&[(0.0, 0.0), (10.0, 0.0), (5.0, 5.0)])
+        );
+        // Points closer than 1e-4 in both coordinates are merged before the hull is built, so a
+        // near-duplicate pair plus one point is two points, not a sliver triangle.
+        assert_eq!(
+            convex_hull(&pts(&[(10.0, 10.0), (10.000_05, 10.0), (15.0, 20.0)])),
+            pts(&[(10.0, 10.0), (15.0, 20.0)])
+        );
+        assert_eq!(
+            convex_hull(&pts(&[(10.0, 10.0), (10.0, 10.000_05), (15.0, 20.0)])),
+            pts(&[(10.0, 10.0), (15.0, 20.0)])
+        );
+        // Exactly 1e-4 apart is not a duplicate (strict comparison) in either coordinate.
+        assert_eq!(
+            convex_hull(&pts(&[(0.0, 0.0), (1.0e-4, 0.0), (5.0, 10.0)])),
+            pts(&[(0.0, 0.0), (1.0e-4, 0.0), (5.0, 10.0)])
+        );
+        assert_eq!(
+            convex_hull(&pts(&[(0.0, 0.0), (0.0, 1.0e-4), (5.0, 10.0)])).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn max_area_quad_returns_the_exact_vertices_of_hand_checked_hulls() {
+        // Hulls in `convex_hull` order. Integer coordinates keep every area exact in f32, so the
+        // diagonal search, both side searches and the coordinate ascent are pinned vertex by vertex.
+        let a = pts(&[
+            (28.0, 200.0),
+            (29.0, 199.0),
+            (32.0, 199.0),
+            (32.0, 200.0),
+            (29.0, 202.0),
+        ]);
+        assert_eq!(convex_hull(&a), a);
+        assert_eq!(
+            max_area_quad(&a),
+            Some([[32.0, 199.0], [28.0, 200.0], [29.0, 202.0], [32.0, 200.0]])
+        );
+        let c = pts(&[
+            (-3.0, -3.0),
+            (3.0, -4.0),
+            (5.0, 0.0),
+            (4.0, 2.0),
+            (-1.0, 4.0),
+        ]);
+        assert_eq!(convex_hull(&c), c);
+        assert_eq!(
+            max_area_quad(&c),
+            Some([[3.0, -4.0], [-3.0, -3.0], [-1.0, 4.0], [5.0, 0.0]])
+        );
+        // Every vertex lies within one unit of area of the longest diagonal on one side, so there
+        // is no quad: the ">1 on both sides" rule rejects it.
+        let thin = pts(&[
+            (28.0, 200.0),
+            (30.0, 199.0),
+            (32.0, 199.0),
+            (32.0, 201.0),
+            (30.0, 202.0),
+        ]);
+        assert_eq!(convex_hull(&thin), thin);
+        assert_eq!(max_area_quad(&thin), None);
+    }
+
+    #[test]
+    fn fit_quad_applies_each_floor_on_the_documented_side() {
+        // A 10 x 10 square sampled at every pixel: quad and hull areas are exactly 100 px^2, which
+        // is accepted (`< 100` rejects), also with the strictest fill ratio of 1.0.
+        let mut square = Vec::new();
+        for i in 0..10 {
+            let v = i as f32;
+            square.push([20.0 + v, 20.0]);
+            square.push([30.0, 20.0 + v]);
+            square.push([30.0 - v, 30.0]);
+            square.push([20.0, 30.0 - v]);
+        }
+        let expected = [[20.0, 20.0], [30.0, 20.0], [30.0, 30.0], [20.0, 30.0]];
+        for ratio in [0.85, 1.0] {
+            let found = fit_quad_to_boundary(&square, ratio).unwrap();
+            for (f, e) in found.iter().zip(&expected) {
+                assert!(
+                    (f[0] - e[0]).abs() < 1e-4 && (f[1] - e[1]).abs() < 1e-4,
+                    "{found:?}"
+                );
+            }
+        }
+        // A pentagon whose best quad covers 98.5 px^2 of a 114.5 px^2 hull: the quad-area floor
+        // rejects it even when the fill-ratio check is switched off.
+        let pentagon = pts(&[
+            (33.0, 41.0),
+            (34.0, 36.0),
+            (41.0, 33.0),
+            (47.0, 42.0),
+            (40.0, 47.0),
+        ]);
+        assert_eq!(polygon_area(&pentagon), 114.5);
+        assert_eq!(quad_area(&max_area_quad(&pentagon).unwrap()), 98.5);
+        assert_eq!(fit_quad_to_boundary(&pentagon, 0.0), None);
+        // Kites of area exactly 100 whose flattest corner triangle holds 3 % (kept: the rule is
+        // `< 3 %`) and 2 % (rejected) of the quad area.
+        let kept = pts(&[(10.0, 10.0), (11.0, 7.0), (12.0, 10.0), (11.0, 107.0)]);
+        assert!(fit_quad_to_boundary(&kept, 0.85).is_some());
+        let flat = pts(&[(10.0, 10.0), (11.0, 8.0), (12.0, 10.0), (11.0, 108.0)]);
+        assert_eq!(quad_area(&[flat[0], flat[1], flat[2], flat[3]]), 100.0);
+        assert_eq!(fit_quad_to_boundary(&flat, 0.0), None);
+    }
+
+    #[test]
+    fn corners_are_ordered_clockwise_from_the_smallest_x_plus_y() {
+        // Image coordinates (+y down): TL, TR, BR, BL.
+        assert_eq!(
+            order_corners_cw([[21.0, 33.0], [7.0, 54.0], [15.0, 69.0], [31.0, 58.0]]),
+            [[21.0, 33.0], [31.0, 58.0], [15.0, 69.0], [7.0, 54.0]]
+        );
+        assert_eq!(
+            order_corners_cw([[12.0, 2.0], [20.0, 8.0], [14.0, 18.0], [2.0, 10.0]]),
+            [[2.0, 10.0], [12.0, 2.0], [20.0, 8.0], [14.0, 18.0]]
+        );
+        // A diamond ties (4, 0) and (0, 4) on x + y = 4; the first in angle order wins.
+        assert_eq!(
+            order_corners_cw([[4.0, 8.0], [0.0, 4.0], [4.0, 0.0], [8.0, 4.0]]),
+            [[4.0, 0.0], [8.0, 4.0], [4.0, 8.0], [0.0, 4.0]]
+        );
+    }
+
+    #[test]
+    fn edge_refinement_uses_a_strict_band_and_refuses_parallel_neighbours() {
+        let quad = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
+        let mut boundary = Vec::new();
+        for i in 0..=20 {
+            let v = 10.0 + i as f32;
+            boundary.extend([[v, 10.0], [v, 30.0], [10.0, v], [30.0, v]]);
+        }
+        // A stray sample exactly 2.5 px from the top edge is outside the `< 2.5` band, so the
+        // corners stay exact; inside the band it would pull the top line down.
+        boundary.push([20.0, 12.5]);
+        let refined = refine_quad_edges(&boundary, &quad).unwrap();
+        for (found, expected) in refined.iter().zip(&quad) {
+            assert!(
+                (found[0] - expected[0]).abs() < 1e-3 && (found[1] - expected[1]).abs() < 1e-3,
+                "{refined:?}"
+            );
+        }
+
+        // Corner 0 of this quad sits in the middle of a straight run (edges 3 and 0 both lie on
+        // y = 10), so the two lines are parallel (det = 0) and there is no corner to refine.
+        let straight = [[20.0, 10.0], [40.0, 10.0], [40.0, 50.0], [0.0, 10.0]];
+        let mut run = Vec::new();
+        for i in 0..=40 {
+            let t = i as f32;
+            run.push([t, 10.0]);
+            run.push([t, 10.0 + t]);
+        }
+        for i in 0..=40 {
+            run.push([40.0, 10.0 + i as f32]);
+        }
+        assert_eq!(refine_quad_edges(&run, &straight), None);
+    }
+
+    #[test]
+    fn edge_refinement_refuses_edges_shorter_than_6_pixels() {
+        // Densely sampled w x 40 rectangles: every edge has enough samples for a line fit, so
+        // only the length floor decides. 6 px is accepted, 5.75 px is not.
+        let rectangle = |w: f32| {
+            let quad = [[0.0, 0.0], [w, 0.0], [w, 40.0], [0.0, 40.0]];
+            let mut boundary = Vec::new();
+            for i in 0..=160 {
+                let t = i as f32 * 0.25;
+                boundary.extend([[0.0, t], [w, t]]);
+                if t <= w {
+                    boundary.extend([[t, 0.0], [t, 40.0]]);
+                }
+            }
+            refine_quad_edges(&boundary, &quad)
+        };
+        let accepted = rectangle(6.0).unwrap();
+        assert!((accepted[1][0] - 6.0).abs() < 1e-3, "{accepted:?}");
+        assert_eq!(rectangle(5.75), None);
+    }
+
+    #[test]
+    fn edge_refinement_uses_only_samples_strictly_inside_the_middle_70_percent() {
+        // Top edge (10, 10) -> (30, 10): 20 * 0.15 and 20 * 0.85 round to exactly 3 and 17 in
+        // f32, so a stray sample 1 px off the edge at x = 13 or x = 27 sits exactly on the window
+        // limit. It must be ignored: the corners stay exact.
+        let quad = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
+        for stray in [[13.0, 11.0], [27.0, 11.0]] {
+            let mut boundary = Vec::new();
+            for i in 0..=20 {
+                let v = 10.0 + i as f32;
+                boundary.extend([[v, 10.0], [v, 30.0], [10.0, v], [30.0, v]]);
+            }
+            boundary.push(stray);
+            let refined = refine_quad_edges(&boundary, &quad).unwrap();
+            for (found, expected) in refined.iter().zip(&quad) {
+                assert!(
+                    (found[0] - expected[0]).abs() < 1e-4 && (found[1] - expected[1]).abs() < 1e-4,
+                    "{stray:?}: {refined:?}"
+                );
+            }
+            // Just inside the window the same sample does move the corners.
+            let inside = [stray[0] + if stray[0] < 20.0 { 0.25 } else { -0.25 }, 11.0];
+            *boundary.last_mut().unwrap() = inside;
+            let moved = refine_quad_edges(&boundary, &quad).unwrap();
+            assert!((moved[0][1] - 10.0).abs() > 1e-3, "{inside:?}: {moved:?}");
+        }
+    }
+
+    /// Reference implementation of [`adaptive_binarize`]: sums every window pixel directly.
+    fn brute_force_binary(gray: &[u8], w: usize, h: usize, r: usize, offset: i32) -> Vec<u8> {
+        let mut out = vec![0u8; w * h];
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let (mut sum, mut count) = (0u32, 0u32);
+                for wy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                    for wx in x.saturating_sub(r)..=(x + r).min(w - 1) {
+                        sum += u32::from(gray[wy * w + wx]);
+                        count += 1;
+                    }
+                }
+                let mean = (sum / count) as i32;
+                out[y * w + x] = u8::from(i32::from(gray[y * w + x]) + offset < mean);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn adaptive_threshold_matches_a_direct_window_mean_and_is_strict() {
+        // Pseudo-random image, so every window position, clipping case and size is exercised.
+        let (w, h) = (17, 13);
+        let mut state = 0x2545_f491_u32;
+        let gray: Vec<u8> = (0..w * h)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (state >> 16) as u8
+            })
+            .collect();
+        for radius in [3, 4, 7] {
+            for offset in [-20, 0, 18, 40] {
+                assert_eq!(
+                    adaptive_binarize(&gray, w, h, radius, offset),
+                    brute_force_binary(&gray, w, h, radius, offset),
+                    "radius {radius} offset {offset}"
+                );
+            }
+        }
+
+        // 5 x 5 of 100 with a 50 in the middle and two 0s; radius 3 covers the whole image from
+        // every interior pixel, so each mean is (22 * 100 + 50) / 25 = 90. 50 + 39 < 90 marks the
+        // centre, 50 + 40 = 90 does not (strict). The frame is never marked, however dark.
+        let mut small = vec![100_u8; 25];
+        small[12] = 50;
+        small[10] = 0;
+        small[6] = 0;
+        let marked = adaptive_binarize(&small, 5, 5, 3, 39);
+        assert_eq!(marked[12], 1);
+        assert_eq!(marked[6], 1);
+        assert_eq!(marked[10], 0, "frame pixel");
+        assert_eq!(marked.iter().map(|&v| usize::from(v)).sum::<usize>(), 2);
+        assert_eq!(adaptive_binarize(&small, 5, 5, 3, 40)[12], 0);
+    }
+
+    #[test]
+    fn flood_fill_reports_area_border_contact_and_exact_boundary_samples() {
+        let (w, h) = (9, 8);
+        let mut binary = vec![0u8; w * h];
+        // A 3 x 2 block at x = 3..=5, y = 3..=4.
+        for y in 3..=4 {
+            for x in 3..=5 {
+                binary[y * w + x] = 1;
+            }
+        }
+        let mut visited = vec![0u8; w * h];
+        let mut queue = Vec::new();
+        let blob = flood_blob(&binary, &mut visited, &mut queue, w, h, (3, 3));
+        assert_eq!(blob.area, 6);
+        assert!(!blob.touches_border);
+        assert_eq!(visited, binary);
+        // Breadth-first order; corner pixels move half a pixel along the diagonal.
+        let d = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        let expected = [
+            [3.5 - d, 3.5 - d],
+            [4.5, 3.0],
+            [3.5 - d, 4.5 + d],
+            [5.5 + d, 3.5 - d],
+            [4.5, 5.0],
+            [5.5 + d, 4.5 + d],
+        ];
+        assert_eq!(blob.boundary.len(), expected.len());
+        for (found, want) in blob.boundary.iter().zip(&expected) {
+            assert!(
+                (found[0] - want[0]).abs() < 1e-6 && (found[1] - want[1]).abs() < 1e-6,
+                "{:?}",
+                blob.boundary
+            );
+        }
+
+        // A vertical bar one pixel wide: its end pixels step half a pixel straight out, its middle
+        // pixel has background left and right (cancelling), so it keeps its centre.
+        let mut bar = vec![0u8; w * h];
+        for y in 2..=4 {
+            bar[y * w + 6] = 1;
+        }
+        let mut visited = vec![0u8; w * h];
+        let blob = flood_blob(&bar, &mut visited, &mut queue, w, h, (6, 2));
+        assert_eq!(blob.area, 3);
+        assert_eq!(blob.boundary, vec![[6.5, 2.0], [6.5, 3.5], [6.5, 5.0]]);
+
+        // Touching the two outer rows or columns on any side counts as touching the border.
+        for (x, y) in [(1, 4), (4, 1), (w - 2, 4), (4, h - 2), (2, 4), (4, 2)] {
+            let mut single = vec![0u8; w * h];
+            single[y * w + x] = 1;
+            let mut visited = vec![0u8; w * h];
+            let blob = flood_blob(&single, &mut visited, &mut queue, w, h, (x, y));
+            let expected = x <= 1 || y <= 1 || x >= w - 2 || y >= h - 2;
+            assert_eq!(blob.touches_border, expected, "({x}, {y})");
+            assert_eq!(blob.area, 1);
+            assert_eq!(blob.boundary, vec![[x as f32 + 0.5, y as f32 + 0.5]]);
+        }
     }
 }

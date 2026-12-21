@@ -141,6 +141,28 @@ fn identified_marker_batches_support_multiple_different_shapes() {
 }
 
 #[test]
+fn rectangular_marker_wrapper_rejects_non_positive_dimensions() {
+    use cad_pose::{IdentifiedMarkerObservation, MarkerDefinition, solve_identified_marker};
+    let camera = PinholeIntrinsics::new(600.0, 600.0, 320.0, 240.0, 640, 480);
+    let observation = IdentifiedMarkerObservation {
+        id: 1,
+        corners: [
+            [100.0, 100.0],
+            [200.0, 100.0],
+            [200.0, 200.0],
+            [100.0, 200.0],
+        ],
+    };
+
+    for size_xy in [[0.0, 0.1], [-0.1, 0.1], [0.1, 0.0], [0.1, -0.1]] {
+        assert!(matches!(
+            solve_identified_marker(observation, MarkerDefinition { id: 1, size_xy }, &camera),
+            Err(cad_pose::PoseError::DegenerateGeometry)
+        ));
+    }
+}
+
+#[test]
 fn variable_length_shapes_solve_many_keypoints_and_reject_outliers() {
     use cad_pose::{
         IdentifiedShapeDefinition, IdentifiedShapeObservation, RansacConfig,

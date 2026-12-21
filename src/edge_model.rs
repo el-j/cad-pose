@@ -91,20 +91,169 @@ pub struct TaggedSubmesh<'a> {
     pub tag: u32,
 }
 
-struct KeptSegment {
-    a: Vector3<f32>,
-    b: Vector3<f32>,
-    normal_a: Vector3<f32>,
-    normal_b: Option<Vector3<f32>>,
-    tag: u32,
+/// A mesh edge kept for sampling, with the normals of its adjacent triangles.
+pub(crate) struct KeptSegment {
+    pub(crate) a: Vector3<f32>,
+    pub(crate) b: Vector3<f32>,
+    pub(crate) normal_a: Vector3<f32>,
+    pub(crate) normal_b: Option<Vector3<f32>>,
+    pub(crate) tag: u32,
+    /// Length of the segment `b - a` (always greater than 1e-6).
+    pub(crate) len: f32,
 }
 
-struct EdgeRecord {
-    a: u32,
-    b: u32,
-    normal_a: Vector3<f32>,
-    normal_b: Option<Vector3<f32>>,
+/// One undirected mesh edge with the unit normals of its first two adjacent triangles.
+pub(crate) struct EdgeRecord {
+    /// Smaller vertex index of the edge.
+    pub(crate) a: u32,
+    /// Larger vertex index of the edge.
+    pub(crate) b: u32,
+    /// Normal of the first valid triangle that uses this edge.
+    pub(crate) normal_a: Vector3<f32>,
+    /// Normal of the second valid triangle that uses this edge (`None` for a boundary edge).
+    pub(crate) normal_b: Option<Vector3<f32>>,
+    /// Number of valid triangles that use this edge (more than 2 on a non-manifold edge).
+    pub(crate) faces: u32,
+}
+
+/// Returns the sanitized sample spacing: non-positive and non-finite values use the default.
+pub(crate) fn sanitize_sample_spacing(sample_spacing: f32) -> f32 {
+    if sample_spacing.is_finite() && sample_spacing > 0.0 {
+        sample_spacing
+    } else {
+        DEFAULT_SAMPLE_SPACING
+    }
+}
+
+/// Returns the point budget capped at the hard limit of `1 << 20` points.
+pub(crate) fn cap_max_points(max_points: usize) -> usize {
+    max_points.min(MAX_EDGE_POINTS)
+}
+
+/// Collects every undirected edge of the valid triangles of a mesh, sorted by vertex indices.
+///
+/// Triangles with an out-of-range index or a (near-)zero area are skipped. An edge used by more
+/// than two triangles keeps the normals of the first two and counts every user in `faces`.
+pub(crate) fn collect_edge_records(vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> Vec<EdgeRecord> {
+    let mut edges: HashMap<(u32, u32), EdgeRecord> = HashMap::with_capacity(indices.len() * 2);
+    for tri in indices {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= vertices.len() || i1 >= vertices.len() || i2 >= vertices.len() {
+            continue;
+        }
+        let p0 = Vector3::from(vertices[i0]);
+        let p1 = Vector3::from(vertices[i1]);
+        let p2 = Vector3::from(vertices[i2]);
+        let cross = (p1 - p0).cross(&(p2 - p0));
+        let area2 = cross.norm();
+        if area2 <= 1e-9 {
+            continue;
+        }
+        let normal = cross / area2;
+
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = if u < v { (u, v) } else { (v, u) };
+            edges
+                .entry(key)
+                .and_modify(|rec| {
+                    if rec.normal_b.is_none() {
+                        rec.normal_b = Some(normal);
+                    }
+                    rec.faces = rec.faces.saturating_add(1);
+                })
+                .or_insert(EdgeRecord {
+                    a: key.0,
+                    b: key.1,
+                    normal_a: normal,
+                    normal_b: None,
+                    faces: 1,
+                });
+        }
+    }
+
+    // HashMap iteration order is random per instance; sort so the same mesh always yields the
+    // same edge model (and the same subset when `max_points` truncates).
+    let mut records: Vec<EdgeRecord> = edges.into_values().collect();
+    records.sort_unstable_by_key(|r| (r.a, r.b));
+    records
+}
+
+/// Turns an edge record into a segment to sample, or `None` when the edge is shorter than 1e-6.
+pub(crate) fn kept_segment(
+    vertices: &[[f32; 3]],
+    rec: &EdgeRecord,
     tag: u32,
+) -> Option<KeptSegment> {
+    let pa = Vector3::from(vertices[rec.a as usize]);
+    let pb = Vector3::from(vertices[rec.b as usize]);
+    let len = (pb - pa).norm();
+    (len > 1e-6).then_some(KeptSegment {
+        a: pa,
+        b: pb,
+        normal_a: rec.normal_a,
+        normal_b: rec.normal_b,
+        tag,
+        len,
+    })
+}
+
+/// Returns the sample spacing actually used: `sample_spacing`, widened so that the summed length
+/// of `segments` divided by the spacing does not exceed `max_points`, and at least `1e-5`.
+pub(crate) fn adapted_spacing(
+    segments: &[KeptSegment],
+    sample_spacing: f32,
+    max_points: usize,
+) -> f32 {
+    let total_length: f32 = segments.iter().map(|seg| seg.len).sum();
+    let min_spacing = total_length / (max_points as f32);
+    sample_spacing.max(min_spacing).max(1e-5)
+}
+
+/// Number of samples on a segment of length `len` at `spacing` (at least one).
+pub(crate) fn sample_count(len: f32, spacing: f32) -> usize {
+    ((len / spacing).ceil() as usize).max(1)
+}
+
+/// Sample `s` of `steps` evenly spaced midpoints on `seg` (corners are never sampled twice).
+pub(crate) fn segment_sample(seg: &KeptSegment, s: usize, steps: usize) -> EdgePoint {
+    let diff = seg.b - seg.a;
+    let dir = diff / seg.len;
+    let t = (s as f32 + 0.5) / (steps as f32);
+    let p = seg.a + diff * t;
+    EdgePoint {
+        pos: [p.x, p.y, p.z],
+        dir: [dir.x, dir.y, dir.z],
+        normal_a: [seg.normal_a.x, seg.normal_a.y, seg.normal_a.z],
+        normal_b: seg.normal_b.map(|n| [n.x, n.y, n.z]),
+        tag: seg.tag,
+    }
+}
+
+/// Samples segment midpoints at the [`adapted_spacing`], in segment order, and stops once
+/// `max_points` points exist (later segments are then dropped).
+fn sample_segments(
+    segments: &[KeptSegment],
+    sample_spacing: f32,
+    max_points: usize,
+) -> Vec<EdgePoint> {
+    if segments.is_empty() || max_points == 0 {
+        return Vec::new();
+    }
+    let spacing = adapted_spacing(segments, sample_spacing, max_points);
+    let mut points = Vec::with_capacity(max_points.min(segments.len() * 4));
+    for seg in segments {
+        let steps = sample_count(seg.len, spacing);
+        for s in 0..steps {
+            if points.len() >= max_points {
+                break;
+            }
+            points.push(segment_sample(seg, s, steps));
+        }
+        if points.len() >= max_points {
+            break;
+        }
+    }
+    points
 }
 
 impl EdgeModel {
@@ -129,60 +278,13 @@ impl EdgeModel {
         } else {
             EdgeConfig::default().crease_angle_deg
         };
-        let sample_spacing = if config.sample_spacing.is_finite() && config.sample_spacing > 0.0 {
-            config.sample_spacing
-        } else {
-            DEFAULT_SAMPLE_SPACING
-        };
-        let max_points = config.max_points.min(MAX_EDGE_POINTS);
+        let sample_spacing = sanitize_sample_spacing(config.sample_spacing);
+        let max_points = cap_max_points(config.max_points);
         let cos_thresh = crease_angle_deg.to_radians().cos();
         let mut kept_segments: Vec<KeptSegment> = Vec::new();
-        let mut total_length = 0.0_f32;
 
         for sub in submeshes {
-            let verts = sub.vertices;
-            let tris = sub.indices;
-            let tag = sub.tag;
-            let mut edges: HashMap<(u32, u32), EdgeRecord> = HashMap::with_capacity(tris.len() * 2);
-            for tri in tris {
-                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                if i0 >= verts.len() || i1 >= verts.len() || i2 >= verts.len() {
-                    continue;
-                }
-                let p0 = Vector3::from(verts[i0]);
-                let p1 = Vector3::from(verts[i1]);
-                let p2 = Vector3::from(verts[i2]);
-                let cross = (p1 - p0).cross(&(p2 - p0));
-                let area2 = cross.norm();
-                if area2 <= 1e-9 {
-                    continue;
-                }
-                let normal = cross / area2;
-
-                for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                    let key = if u < v { (u, v) } else { (v, u) };
-                    edges
-                        .entry(key)
-                        .and_modify(|rec| {
-                            if rec.normal_b.is_none() {
-                                rec.normal_b = Some(normal);
-                            }
-                        })
-                        .or_insert(EdgeRecord {
-                            a: key.0,
-                            b: key.1,
-                            normal_a: normal,
-                            normal_b: None,
-                            tag,
-                        });
-                }
-            }
-
-            // HashMap iteration order is random per instance; sort so the same mesh always yields the
-            // same edge model (and the same subset when `max_points` truncates).
-            let mut records: Vec<&EdgeRecord> = edges.values().collect();
-            records.sort_unstable_by_key(|r| (r.a, r.b));
-            for rec in records {
+            for rec in collect_edge_records(sub.vertices, sub.indices) {
                 let keep = match rec.normal_b {
                     None => config.include_boundaries,
                     Some(nb) => rec.normal_a.dot(&nb) <= cos_thresh,
@@ -190,57 +292,13 @@ impl EdgeModel {
                 if !keep {
                     continue;
                 }
-                let pa = Vector3::from(verts[rec.a as usize]);
-                let pb = Vector3::from(verts[rec.b as usize]);
-                let len = (pb - pa).norm();
-                if len > 1e-6 {
-                    total_length += len;
-                    kept_segments.push(KeptSegment {
-                        a: pa,
-                        b: pb,
-                        normal_a: rec.normal_a,
-                        normal_b: rec.normal_b,
-                        tag: rec.tag,
-                    });
-                }
+                kept_segments.extend(kept_segment(sub.vertices, &rec, sub.tag));
             }
         }
 
-        if kept_segments.is_empty() || max_points == 0 {
-            return Self { points: Vec::new() };
+        Self {
+            points: sample_segments(&kept_segments, sample_spacing, max_points),
         }
-
-        // Adapt spacing upward if the mesh has many edges so we respect `max_points`.
-        let min_spacing = total_length / (max_points as f32);
-        let spacing = sample_spacing.max(min_spacing).max(1e-5);
-
-        let mut points = Vec::with_capacity(max_points.min(kept_segments.len() * 4));
-        for seg in kept_segments {
-            let diff = seg.b - seg.a;
-            let len = diff.norm();
-            let dir = diff / len;
-            let steps = ((len / spacing).ceil() as usize).max(1);
-            for s in 0..steps {
-                if points.len() >= max_points {
-                    break;
-                }
-                // Sample segment midpoints so corners aren't double-counted.
-                let t = (s as f32 + 0.5) / (steps as f32);
-                let p = seg.a + diff * t;
-                points.push(EdgePoint {
-                    pos: [p.x, p.y, p.z],
-                    dir: [dir.x, dir.y, dir.z],
-                    normal_a: [seg.normal_a.x, seg.normal_a.y, seg.normal_a.z],
-                    normal_b: seg.normal_b.map(|n| [n.x, n.y, n.z]),
-                    tag: seg.tag,
-                });
-            }
-            if points.len() >= max_points {
-                break;
-            }
-        }
-
-        Self { points }
     }
 
     /// Returns `true` if the model has no sampled edge points.

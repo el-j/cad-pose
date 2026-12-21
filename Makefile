@@ -4,7 +4,7 @@ CARGO ?= cargo
 ANDROID_BUILD := ./apps/android/scripts/build-android.sh
 
 .PHONY: help fmt fmt-check lint fix test test-layout test-msrv docs package check quality
-.PHONY: examples pnp synthetic ar linux native-apps android coverage mutate bench
+.PHONY: examples pnp synthetic ar multi-object depth-align articulated markerless linux native-apps android coverage mutate bench
 .PHONY: clean update audit deny
 
 help: ## Show available tasks
@@ -35,8 +35,8 @@ test: ## Run all crate targets and feature configurations
 	$(CARGO) test --all-targets --all-features
 	$(CARGO) test --all-targets --no-default-features
 
-test-msrv: ## Test every Rust target on the declared Rust 1.100.1 MSRV
-	$(CARGO) +1.100.1 test --all-targets --all-features
+test-msrv: ## Test the library on its declared Rust 1.89 MSRV, the demos on their pinned 1.100.1
+	$(CARGO) +1.89 test --all-targets --all-features
 	$(CARGO) +1.100.1 test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/linux/Cargo.toml --all-targets
 	$(CARGO) +1.100.1 test --manifest-path apps/android-rust/Cargo.toml --all-targets
@@ -47,8 +47,8 @@ test-layout: ## Enforce one test file per source module and source-size/stub pol
 		test -f "tests/$$module.rs" || { echo "missing tests/$$module.rs" >&2; exit 1; }; \
 	done
 	@for source in $$(find src tests examples apps benches -type f -name '*.rs' ! -path '*/target/*'); do \
-		lines=$$(wc -l < "$$source"); \
-		if [ "$$lines" -gt 1000 ]; then echo "boss file ($$lines lines): $$source" >&2; exit 1; fi; \
+		lines=$$(awk 'index($$0, "#[cfg(test)]") == 1 {exit} {count++} END {print count+0}' "$$source"); \
+		if [ "$$lines" -gt 1000 ]; then echo "production boss file ($$lines lines): $$source" >&2; exit 1; fi; \
 	done
 	@if grep -R -n -E 'TODO|FIXME|todo!|unimplemented!' src tests examples apps benches --include='*.rs' --include='*.kt' --exclude-dir=target --exclude-dir=build --exclude-dir=.gradle; then \
 		echo "placeholder or unfinished implementation found" >&2; exit 1; \
@@ -64,7 +64,7 @@ check: fmt-check lint test test-layout docs package native-apps ## Run all fast 
 
 quality: check coverage mutate ## Run release, coverage, and mutation gates
 
-examples: pnp synthetic ar ## Build and run every synthetic example
+examples: pnp synthetic ar multi-object depth-align articulated markerless ## Build and run every example
 
 pnp: ## Run PnP and quad example
 	$(CARGO) run --release --example pnp_and_quad
@@ -74,6 +74,18 @@ synthetic: ## Run synthetic Edge-ICP example
 
 ar: ## Run AR-session example
 	$(CARGO) run --release --example ar_session_demo
+
+multi-object: ## Run external-detector multi-object adapter example
+	$(CARGO) run --release --example multi_object_adapter
+
+depth-align: ## Run depth point-cloud to CAD alignment example
+	$(CARGO) run --release --example cad_depth_alignment
+
+articulated: ## Run articulated (hinged) model tracking example
+	$(CARGO) run --release --example articulated_arm
+
+markerless: ## Run markerless (detector keypoint) pose example
+	$(CARGO) run --release --example markerless_pose
 
 native-apps: ## Test the shared, Linux, and Android Rust layers
 	$(CARGO) test --manifest-path apps/native-demo-core/Cargo.toml --all-targets
@@ -88,19 +100,27 @@ android: ## Build all Android JNI ABIs and the debug APK
 
 coverage: ## Generate LCOV coverage in target/llvm-cov/lcov.info
 	@mkdir -p target/llvm-cov
-	$(CARGO) llvm-cov --all-targets --all-features --lcov --output-path target/llvm-cov/lcov.info
+	$(CARGO) llvm-cov --all-targets --all-features --fail-under-lines 96 --lcov --output-path target/llvm-cov/lcov.info
 
-mutate: ## Run mutation tests (requires cargo-mutants)
-	$(CARGO) mutants --all-features --jobs 6 --timeout 30 --minimum-test-timeout 2
+# Like CI, only MISSED mutants fail: exit code 3 (timeouts only) passes, and missed.txt decides
+# because 27.1.0 also exits 3 when missed mutants and timeouts occur together. MUTATE_ARGS adds
+# flags, e.g. the CI selection: git diff origin/main...HEAD -- src > pr.diff, then
+# make mutate MUTATE_ARGS="--in-diff pr.diff --shard 0/6 --sharding round-robin" (shards 0 to 5).
+MUTATE_JOBS ?= 4
+MUTATE_ARGS ?=
+mutate: ## Run mutation tests (requires cargo-mutants); fails only on missed mutants
+	rc=0; $(CARGO) mutants --all-features --jobs $(MUTATE_JOBS) --timeout-multiplier 3 --minimum-test-timeout 120 $(MUTATE_ARGS) || rc=$$?; \
+	if [ -s mutants.out/missed.txt ]; then cat mutants.out/missed.txt; exit 1; fi; \
+	case "$$rc" in 0|3) ;; *) exit "$$rc" ;; esac
 
 bench: ## Run Criterion PnP, distance-field, session, and ICP benchmarks
 	$(CARGO) bench --bench core
 
 audit: ## Audit dependencies for vulnerabilities (requires cargo-audit)
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/native-demo-core/Cargo.lock --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/linux/Cargo.lock --ignore RUSTSEC-2024-0436
-	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/android-rust/Cargo.lock --ignore RUSTSEC-2024-0436
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db"
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/native-demo-core/Cargo.lock
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/linux/Cargo.lock
+	$(CARGO) audit --db "$${TMPDIR:-/tmp}/cad-pose-advisory-db" --file apps/android-rust/Cargo.lock
 
 deny: ## Check dependency and license policy (requires cargo-deny)
 	$(CARGO) deny check

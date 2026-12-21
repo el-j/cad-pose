@@ -58,12 +58,7 @@ impl DemoTracker {
         self.session.resume();
     }
 
-    pub fn push_imu(
-        &mut self,
-        timestamp_ns: u64,
-        gyro_rad_s: [f32; 3],
-        accel_m_s2: [f32; 3],
-    ) {
+    pub fn push_imu(&mut self, timestamp_ns: u64, gyro_rad_s: [f32; 3], accel_m_s2: [f32; 3]) {
         self.session.push_imu(ImuSample {
             timestamp_ns,
             gyro_rad_s,
@@ -137,9 +132,7 @@ impl DemoTracker {
         let candidate_cubes_px = candidate_quads
             .iter()
             .take(8)
-            .filter_map(|quad| {
-                project_cube(quad.pose, &intrinsics, self.marker_size_m)
-            })
+            .filter_map(|quad| project_cube(quad.pose, &intrinsics, self.marker_size_m))
             .collect();
 
         DemoFrame {
@@ -241,14 +234,7 @@ mod tests {
             }
         }
         let first = tracker.process_frame(
-            &marker,
-            width,
-            height,
-            1,
-            camera.0,
-            camera.1,
-            camera.2,
-            camera.3,
+            &marker, width, height, 1, camera.0, camera.1, camera.2, camera.3,
         );
         assert!(first.marker_detected);
 

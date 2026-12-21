@@ -54,6 +54,27 @@ fn adaptive_and_fixed_thresholds_detect_edges_without_false_edges_on_blank_image
 }
 
 #[test]
+fn adaptive_threshold_uses_only_nonzero_gradient_pixels() {
+    let width = 256;
+    let height = 160;
+    let mut image = vec![128_u8; width * height];
+    for y in 0..height {
+        for x in 64..256 {
+            image[y * width + x] = 248;
+        }
+    }
+    for y in 60..100 {
+        for x in 128..192 {
+            image[y * width + x] = if (x / 4 + y / 4) % 2 == 0 { 120 } else { 136 };
+        }
+    }
+    let mut workspace = DistanceFieldWorkspace::new(width, height);
+    let count = workspace.compute_from_gray(&image, width, height, 0);
+    assert!(count > 0);
+    assert_eq!(count, 516);
+}
+
+#[test]
 fn downsample_uses_box_filter_and_rejects_short_buffers() {
     let source = [
         0, 0, 100, 100, 0, 0, 100, 100, 200, 200, 255, 255, 200, 200, 255, 255,

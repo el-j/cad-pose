@@ -173,7 +173,92 @@ pub fn solve_pnp(
         }
     }
 
+    // The analytic initializers can all land in a poor local minimum for oblique views of very
+    // few points. Multi-start from the 24 axis-aligned orientations before giving up.
+    if best.is_none_or(|b| b.rmse_px > MULTISTART_RMSE_PX) {
+        for seed in axis_aligned_seeds(points_3d, points_2d, intrinsics) {
+            let refined = refine_pnp_lm(points_3d, points_2d, intrinsics, seed, 30);
+            if let Some(rmse) = compute_rmse(points_3d, points_2d, intrinsics, &refined)
+                && best.is_none_or(|b| rmse < b.rmse_px)
+            {
+                best = Some(PnpSolution {
+                    pose: refined,
+                    rmse_px: rmse,
+                    inliers: points_3d.len(),
+                });
+            }
+        }
+    }
+
     best.ok_or(PoseError::DegenerateGeometry)
+}
+
+/// Reprojection error above which [`solve_pnp`] retries from many starting orientations.
+const MULTISTART_RMSE_PX: f32 = 1.0;
+
+/// Starting poses for the multi-start fallback: the 24 proper rotations of a cube, with the
+/// object centroid placed on the optical axis at a depth inferred from the pixel spread.
+fn axis_aligned_seeds(
+    points_3d: &[[f32; 3]],
+    points_2d: &[[f32; 2]],
+    intrinsics: &PinholeIntrinsics,
+) -> Vec<Pose6D> {
+    let n = points_3d.len() as f32;
+    let mut centroid = Vector3::zeros();
+    for p in points_3d {
+        centroid += Vector3::from(*p);
+    }
+    centroid /= n;
+    let radius_3d = (points_3d
+        .iter()
+        .map(|p| (Vector3::from(*p) - centroid).norm_squared())
+        .sum::<f32>()
+        / n)
+        .sqrt();
+    let mut mean_px = [0.0_f32; 2];
+    for p in points_2d {
+        mean_px[0] += p[0] / n;
+        mean_px[1] += p[1] / n;
+    }
+    let radius_px = (points_2d
+        .iter()
+        .map(|p| (p[0] - mean_px[0]).powi(2) + (p[1] - mean_px[1]).powi(2))
+        .sum::<f32>()
+        / n)
+        .sqrt();
+    let focal = 0.5 * (intrinsics.fx + intrinsics.fy);
+    let depth = (focal * radius_3d / radius_px.max(1e-3)).clamp(1e-3, 1e6);
+    let ray = intrinsics.unproject(mean_px);
+    let target = Vector3::new(ray[0], ray[1], 1.0) * depth;
+
+    let mut seeds = Vec::with_capacity(24);
+    let signs = [1.0_f32, -1.0];
+    let perms: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for perm in perms {
+        for sx in signs {
+            for sy in signs {
+                for sz in signs {
+                    let mut rot = Matrix3::<f32>::zeros();
+                    rot[(0, perm[0])] = sx;
+                    rot[(1, perm[1])] = sy;
+                    rot[(2, perm[2])] = sz;
+                    if rot.determinant() < 0.5 {
+                        continue;
+                    }
+                    let t = target - rot * centroid;
+                    seeds.push(Pose6D::from_matrix_translation(rot, [t.x, t.y, t.z]));
+                }
+            }
+        }
+    }
+    seeds
 }
 
 /// Robust 6DoF PnP with RANSAC outlier rejection followed by Levenberg–Marquardt polish on all
@@ -653,7 +738,11 @@ fn init_dlt_pnp(
     Some(Pose6D::from_matrix_translation(rot, [t.x, t.y, t.z]))
 }
 
-fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
+pub(crate) fn nearest_rotation(m: &Matrix3<f32>) -> Option<Matrix3<f32>> {
+    // A non-finite matrix has no meaningful nearest rotation; the SVD would return NaNs.
+    if !m.iter().all(|value| value.is_finite()) {
+        return None;
+    }
     let svd = m.try_svd(true, true, f32::EPSILON, MAX_SVD_ITERS)?;
     let u = svd.u?;
     let vt = svd.v_t?;
@@ -834,6 +923,29 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_input_makes_every_initializer_fail_instead_of_returning_garbage() {
+        let (camera, _, points, pixels) = synthetic();
+        let mut nan_pixels = pixels.clone();
+        nan_pixels.fill([f32::NAN, f32::NAN]);
+        let mut nan_points = points.clone();
+        nan_points.fill([f32::NAN; 3]);
+        for init in [init_epnp, init_dlt_pnp, init_planar_pnp] {
+            for (p3, p2) in [(&points, &nan_pixels), (&nan_points, &pixels)] {
+                if let Some(pose) = init(&p3[..8], &p2[..8], &camera) {
+                    assert!(
+                        pose.translation.iter().any(|v| !v.is_finite()),
+                        "a finite pose from non-finite data"
+                    );
+                }
+            }
+        }
+        let nan_matrix = Matrix3::from_element(f32::NAN);
+        assert!(nearest_rotation(&nan_matrix).is_none());
+        let nan_vectors = [Vector3::new(f32::NAN, 0.0, 0.0); 4];
+        assert!(kabsch_align(&nan_vectors, &nan_vectors).is_none());
+    }
+
+    #[test]
     fn rigid_alignment_rotation_projection_and_cost_helpers_are_independent() {
         let source = [
             Vector3::new(0.0, 0.0, 0.0),
@@ -870,6 +982,278 @@ mod tests {
             refine_pnp_lm(&points, &pixels, &camera, expected, 0),
             expected
         );
+    }
+
+    #[test]
+    fn every_initializer_recovers_the_exact_pose_from_noise_free_data() {
+        let (camera, translation, points, pixels) = synthetic();
+        let truth = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+            Vector3::from(translation),
+        );
+        for (name, pose) in [
+            ("dlt", init_dlt_pnp(&points, &pixels, &camera)),
+            ("epnp", init_epnp(&points, &pixels, &camera)),
+        ] {
+            assert!(pose.is_some(), "{name} failed on clean data");
+            let pose = pose.unwrap();
+            assert!(
+                pose.translation_error(&truth) < 2e-3,
+                "{name}: translation off by {}",
+                pose.translation_error(&truth)
+            );
+            assert!(
+                pose.rotation_error_rad(&truth) < 2e-2,
+                "{name}: rotation off by {}",
+                pose.rotation_error_rad(&truth)
+            );
+        }
+
+        // A planar target seen from a tilted pose, with the plane not through the origin so the
+        // centroid / basis bookkeeping of the planar initializer is exercised.
+        let planar = [
+            [-0.10, -0.08, 0.02],
+            [0.12, -0.08, 0.02],
+            [0.12, 0.09, 0.02],
+            [-0.10, 0.09, 0.02],
+            [0.01, 0.0, 0.02],
+        ];
+        let planar_truth = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.25, -0.15, 0.3),
+            Vector3::new(0.04, -0.03, 0.7),
+        );
+        let planar_pixels: Vec<[f32; 2]> = planar
+            .iter()
+            .map(|point| {
+                camera
+                    .project(planar_truth.transform_point(*point))
+                    .unwrap()
+            })
+            .collect();
+        let pose = init_planar_pnp(&planar, &planar_pixels, &camera).expect("planar init");
+        assert!(pose.translation_error(&planar_truth) < 2e-3);
+        assert!(pose.rotation_error_rad(&planar_truth) < 2e-2);
+    }
+
+    #[test]
+    fn splitmix_matches_the_reference_sequence() {
+        // Reference values of the public-domain SplitMix64 generator seeded with 1234567.
+        let mut rng = SplitMix64(1_234_567);
+        assert_eq!(rng.next_u64(), 6_457_827_717_110_365_317);
+        assert_eq!(rng.next_u64(), 3_203_168_211_198_807_973);
+        assert_eq!(rng.next_u64(), 9_817_491_932_198_370_423);
+    }
+
+    fn cloud(scale: f32, offset: [f32; 3]) -> Vec<[f32; 3]> {
+        [
+            [1.0, 1.0, 1.0],
+            [1.0, -1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+        ]
+        .iter()
+        .map(|p| {
+            [
+                p[0] * scale + offset[0],
+                p[1] * scale + offset[1],
+                p[2] * scale + offset[2],
+            ]
+        })
+        .collect()
+    }
+
+    const SPREAD_PIXELS: [[f32; 2]; 4] = [[10.0, 10.0], [90.0, 12.0], [85.0, 70.0], [12.0, 80.0]];
+
+    #[test]
+    fn validate_inputs_accepts_a_healthy_cloud_wherever_it_sits() {
+        let (camera, ..) = synthetic();
+        assert!(
+            validate_inputs(&[], &[], &camera).is_ok(),
+            "empty is vacuous"
+        );
+        assert!(validate_inputs(&cloud(1.0, [0.0; 3]), &SPREAD_PIXELS, &camera).is_ok());
+        // Far from the origin the covariance must still be taken about the centroid.
+        let far = cloud(1.0, [1.0e5, -1.0e5, 1.0e5]);
+        assert!(validate_inputs(&far, &SPREAD_PIXELS, &camera).is_ok());
+    }
+
+    #[test]
+    fn validate_inputs_rejects_degenerate_geometry_at_the_documented_thresholds() {
+        let (camera, ..) = synthetic();
+        // Spread (rms radius) of 0.7 nm is below the 1 nm floor; 2 nm is above it.
+        let tiny = cloud(0.7e-9, [0.0; 3]);
+        assert_eq!(
+            validate_inputs(&tiny, &SPREAD_PIXELS, &camera),
+            Err(PoseError::DegenerateGeometry)
+        );
+        let small = cloud(2.0e-9, [0.0; 3]);
+        assert!(validate_inputs(&small, &SPREAD_PIXELS, &camera).is_ok());
+
+        // Collinear points: second principal axis is far below 1e-4 of the first.
+        let line: Vec<[f32; 3]> = (0..4).map(|i| [i as f32 * 0.1, 0.0, 0.0]).collect();
+        assert_eq!(
+            validate_inputs(&line, &SPREAD_PIXELS, &camera),
+            Err(PoseError::DegenerateGeometry)
+        );
+        // Nearly collinear but still above the ratio (second axis 1e-3 of the first) is accepted.
+        let thin = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0e-3, 0.0],
+            [1.0, 1.0e-3, 1.0e-3],
+        ];
+        assert!(validate_inputs(&thin, &SPREAD_PIXELS, &camera).is_ok());
+
+        // Pixel spread: identical pixels are meaningless; exactly 1e-3 px is accepted.
+        let healthy = cloud(1.0, [0.0; 3]);
+        assert_eq!(
+            validate_inputs(&healthy, &[[5.0, 5.0]; 4], &camera),
+            Err(PoseError::DegenerateGeometry)
+        );
+        let almost = [[0.0, 0.0], [5.0e-4, 0.0], [0.0, 5.0e-4], [0.0, 0.0]];
+        assert_eq!(
+            validate_inputs(&healthy, &almost, &camera),
+            Err(PoseError::DegenerateGeometry)
+        );
+        let just_enough = [[0.0, 0.0], [1.0e-3, 0.0], [0.0, 0.0], [0.0, 0.0]];
+        assert!(validate_inputs(&healthy, &just_enough, &camera).is_ok());
+    }
+
+    #[test]
+    fn validate_inputs_rejects_each_bad_intrinsic_independently() {
+        let healthy = cloud(1.0, [0.0; 3]);
+        let good = PinholeIntrinsics::new(600.0, 500.0, 320.0, 240.0, 640, 480);
+        assert!(validate_inputs(&healthy, &SPREAD_PIXELS, &good).is_ok());
+        for bad in [
+            PinholeIntrinsics::new(0.0, 500.0, 320.0, 240.0, 640, 480),
+            PinholeIntrinsics::new(600.0, 0.0, 320.0, 240.0, 640, 480),
+            PinholeIntrinsics::new(-1.0, 500.0, 320.0, 240.0, 640, 480),
+            PinholeIntrinsics::new(600.0, -1.0, 320.0, 240.0, 640, 480),
+            PinholeIntrinsics::new(f32::NAN, 500.0, 320.0, 240.0, 640, 480),
+            PinholeIntrinsics::new(600.0, 500.0, f32::INFINITY, 240.0, 640, 480),
+        ] {
+            assert_eq!(
+                validate_inputs(&healthy, &SPREAD_PIXELS, &bad),
+                Err(PoseError::InvalidIntrinsics)
+            );
+        }
+    }
+
+    #[test]
+    fn reprojection_threshold_uses_only_positive_finite_values() {
+        let with = |reprojection_threshold_px| {
+            effective_reprojection_threshold(RansacConfig {
+                reprojection_threshold_px,
+                ..RansacConfig::default()
+            })
+        };
+        assert_eq!(with(2.5), 2.5);
+        assert_eq!(with(1.0e-6), 1.0e-6);
+        for unusable in [0.0, -3.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(with(unusable), 4.0, "{unusable} must fall back to 4 px");
+        }
+    }
+
+    #[test]
+    fn initializers_recover_many_poses_and_point_counts() {
+        let (camera, _, points, _) = synthetic();
+        let poses = [
+            (0.0, 0.0, 0.0, [0.0, 0.0, 0.8]),
+            (0.4, -0.2, 0.9, [0.05, 0.04, 1.2]),
+            (-0.5, 0.3, -1.2, [-0.1, 0.02, 0.6]),
+            (1.1, 0.2, 0.4, [0.02, -0.08, 1.0]),
+            (0.1, -1.0, -0.3, [0.0, 0.0, 0.7]),
+            (2.0, 0.3, -0.6, [0.03, 0.03, 0.9]),
+        ];
+        for (roll, pitch, yaw, t) in poses {
+            let truth = Pose6D::from_parts(
+                UnitQuaternion::from_euler_angles(roll, pitch, yaw),
+                Vector3::from(t),
+            );
+            for count in [4, 5, 6, 8] {
+                let pts = &points[..count];
+                let pix: Vec<[f32; 2]> = pts
+                    .iter()
+                    .map(|p| camera.project(truth.transform_point(*p)).unwrap())
+                    .collect();
+                let epnp = init_epnp(pts, &pix, &camera);
+                if count < 6 {
+                    // Fewer than six points give fewer than 12 equations for the 12 unknowns, so
+                    // the EPnP null space is ambiguous: it is only a seed there and `solve_pnp`
+                    // relies on the other initializers plus the LM polish.
+                    let _ = epnp;
+                    // Four or five points can have several exact reprojections (the P4P
+                    // ambiguity), so only the reprojection error is meaningful there.
+                    let solved = solve_pnp(pts, &pix, &camera).expect("solve few");
+                    assert!(
+                        solved.rmse_px < 0.5,
+                        "pose {roll} {pitch} {yaw} n={count}: {}",
+                        solved.rmse_px
+                    );
+                    assert_eq!(solved.inliers, count);
+                    continue;
+                }
+                assert!(
+                    epnp.is_some(),
+                    "epnp failed: pose {roll} {pitch} {yaw} n={count}"
+                );
+                let pose = epnp.unwrap();
+                assert!(
+                    pose.translation_error(&truth) < 5e-3 && pose.rotation_error_rad(&truth) < 5e-2,
+                    "epnp pose {roll} {pitch} {yaw} n={count}: {} / {}",
+                    pose.translation_error(&truth),
+                    pose.rotation_error_rad(&truth)
+                );
+                if count >= 6 {
+                    let dlt = init_dlt_pnp(pts, &pix, &camera).expect("dlt");
+                    assert!(
+                        dlt.translation_error(&truth) < 5e-3
+                            && dlt.rotation_error_rad(&truth) < 5e-2,
+                        "dlt pose {roll} {pitch} {yaw} n={count}"
+                    );
+                }
+                // The full solver must reach the exact answer from any of them.
+                let solved = solve_pnp(pts, &pix, &camera).expect("solve");
+                assert!(solved.pose.translation_error(&truth) < 1e-3);
+                assert!(solved.rmse_px < 0.05);
+                assert_eq!(solved.inliers, count);
+            }
+        }
+    }
+
+    #[test]
+    fn levenberg_marquardt_converges_from_a_perturbed_start_and_never_gets_worse() {
+        let (camera, translation, points, pixels) = synthetic();
+        let truth = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.2, -0.3, 0.1),
+            Vector3::from(translation),
+        );
+        let start = Pose6D::from_parts(
+            UnitQuaternion::from_euler_angles(0.28, -0.22, 0.17),
+            Vector3::new(0.06, -0.06, 0.98),
+        );
+        let before = total_sq_error(&points, &pixels, &camera, &start);
+        let refined = refine_pnp_lm(&points, &pixels, &camera, start, 30);
+        let after = total_sq_error(&points, &pixels, &camera, &refined);
+        assert!(after < before * 1e-4, "{before} -> {after}");
+        assert!(refined.translation_error(&truth) < 1e-3);
+        assert!(refined.rotation_error_rad(&truth) < 1e-3);
+        // One iteration helps but cannot have converged; more iterations are monotone.
+        let one = total_sq_error(
+            &points,
+            &pixels,
+            &camera,
+            &refine_pnp_lm(&points, &pixels, &camera, start, 1),
+        );
+        assert!(one < before);
+        assert!(after <= one);
+        // Points behind the camera are skipped rather than corrupting the update.
+        let mut behind = points.clone();
+        behind[0] = [0.0, 0.0, -5.0];
+        let mut bad_pixels = pixels.clone();
+        bad_pixels[0] = [100.0, 100.0];
+        let robust = refine_pnp_lm(&behind, &bad_pixels, &camera, truth, 10);
+        assert!(robust.translation_error(&truth) < 0.05);
     }
 
     #[test]

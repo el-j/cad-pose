@@ -9,18 +9,20 @@ use crate::camera::{PinholeIntrinsics, Pose6D};
 use crate::edge_model::EdgeModel;
 use crate::error::PoseError;
 use crate::filter::PoseSmoother;
-use crate::icp::{AlignerWorkspace, IcpConfig, RefinedPose, refine_edge_icp_with_config};
+use crate::icp::{AlignerWorkspace, RefinedPose, refine_edge_icp_with_config};
 use crate::object_detection::{
     MarkerlessConfig, MarkerlessSolution, ModelKeypoint, ObjectDetection,
     solve_markerless_pose_detailed,
 };
 use crate::pnp::{PnpSolution, solve_pnp};
 use crate::quad::{
-    DetectedQuad, IdentifiedMarkerObservation, MarkerDefinition, QuadDetectorConfig,
-    detect_and_solve_quads, solve_identified_marker,
+    DetectedQuad, IdentifiedMarkerObservation, MarkerDefinition, detect_and_solve_quads,
+    solve_identified_marker,
 };
+pub use crate::session_camera::ArCamera;
+pub use crate::session_config::SessionConfig;
 use crate::session_geometry::{detect_planes_ransac, estimate_lighting, point_in_convex_polygon};
-use crate::vio::{ImuSample, VioConfig, VioUpdate, VisualInertialTracker};
+use crate::vio::{ImuSample, VioUpdate, VisualInertialTracker};
 use nalgebra::Vector3;
 
 #[cfg(feature = "serde")]
@@ -53,58 +55,6 @@ pub enum TrackingFailureReason {
     AmbiguousMarkers,
     /// Visual fallback exceeded the configured validated-marker age.
     MarkerTimeout,
-}
-
-/// Configuration for [`ArSession`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SessionConfig {
-    /// Enable 6DoF KLT + IMU Visual-Inertial Odometry between frames. Default: `true`.
-    pub enable_vio: bool,
-    /// Enable CAD Edge-ICP refinement when an [`EdgeModel`] is attached. Default: `true`.
-    pub enable_edge_icp: bool,
-    /// Enable automatic fiducial quad detection for cold-start lock. Default: `false`.
-    pub enable_quad_detection: bool,
-    /// Physical `[width, height]` of the fiducial quad in meters (used when
-    /// `enable_quad_detection` is `true`). Default: `[0.08, 0.08]` (80 mm square).
-    pub quad_size_xy: [f32; 2],
-    /// Smooth final camera poses via [`PoseSmoother`]. Default: `true`.
-    pub smooth_pose: bool,
-    /// Enable RANSAC 3D plane detection on the sparse point cloud. Default: `true`.
-    pub enable_plane_detection: bool,
-    /// Edge-ICP solver parameters.
-    pub icp: IcpConfig,
-    /// 6DoF VIO parameters.
-    pub vio: VioConfig,
-    /// Fiducial quad detector parameters.
-    pub quad: QuadDetectorConfig,
-    /// Maximum visual-fallback duration after the last validated marker, in nanoseconds.
-    /// `0` disables the timeout. Default: `2_000_000_000` (2 seconds).
-    pub visual_fallback_timeout_ns: u64,
-    /// Maximum screen-space center movement used to match a candidate to the previous marker.
-    /// Default: `120.0`.
-    pub marker_match_max_px: f32,
-    /// A cold-start requires the largest candidate to exceed the next candidate by this ratio.
-    /// Values at or below one disable ambiguity rejection. Default: `1.35`.
-    pub marker_switch_area_gain: f32,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            enable_vio: true,
-            enable_edge_icp: true,
-            enable_quad_detection: false,
-            quad_size_xy: [0.08, 0.08],
-            smooth_pose: true,
-            enable_plane_detection: true,
-            icp: IcpConfig::default(),
-            vio: VioConfig::default(),
-            quad: QuadDetectorConfig::default(),
-            visual_fallback_timeout_ns: 2_000_000_000,
-            marker_match_max_px: 120.0,
-            marker_switch_area_gain: 1.35,
-        }
-    }
 }
 
 /// Unique identifier for an [`Anchor`] managed by [`ArSession`].
@@ -222,88 +172,6 @@ pub struct HitResult {
     pub distance: f32,
     /// Trackable surface kind that produced this hit.
     pub trackable: TrackableKind,
-}
-
-/// Immutable snapshot of the camera pose, intrinsics, and tracking diagnostics for one frame,
-/// mirroring ARCore's `Camera`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ArCamera {
-    object_to_camera: Pose6D,
-    intrinsics: PinholeIntrinsics,
-    tracking_state: TrackingState,
-    failure_reason: TrackingFailureReason,
-}
-
-impl ArCamera {
-    /// Object-to-camera 6DoF pose (`p_cam = R * p_obj + t`) in optical frame (`+X` right, `+Y` down, `+Z` forward).
-    #[must_use]
-    pub const fn object_to_camera(&self) -> Pose6D {
-        self.object_to_camera
-    }
-
-    /// Camera-to-object (world) 6DoF pose, matching ARCore's `Camera.getPose()`.
-    #[must_use]
-    pub fn pose(&self) -> Pose6D {
-        self.object_to_camera.inverse()
-    }
-
-    /// Calibrated pinhole intrinsics for this frame.
-    #[must_use]
-    pub const fn intrinsics(&self) -> PinholeIntrinsics {
-        self.intrinsics
-    }
-
-    /// Current tracking state.
-    #[must_use]
-    pub const fn tracking_state(&self) -> TrackingState {
-        self.tracking_state
-    }
-
-    /// Diagnostic failure reason when [`Self::tracking_state`] is [`TrackingState::Paused`].
-    #[must_use]
-    pub const fn tracking_failure_reason(&self) -> TrackingFailureReason {
-        self.failure_reason
-    }
-
-    /// Column-major 4×4 right-handed view matrix (`+X` right, `+Y` up, `-Z` forward), matching
-    /// ARCore's `Camera.getViewMatrix()` for OpenGL / wgpu / Vulkan rendering.
-    #[must_use]
-    pub fn view_matrix(&self) -> [[f32; 4]; 4] {
-        let iso = self.object_to_camera.to_isometry().to_homogeneous();
-        // Flip Y and Z to convert optical (+Y down, +Z forward) -> RH clip view (+Y up, -Z forward).
-        let mut out = [[0.0_f32; 4]; 4];
-        for col in 0..4 {
-            out[col][0] = iso[(0, col)];
-            out[col][1] = -iso[(1, col)];
-            out[col][2] = -iso[(2, col)];
-            out[col][3] = iso[(3, col)];
-        }
-        out
-    }
-
-    /// Column-major 4×4 right-handed perspective projection matrix (`[0, 1]` NDC depth for wgpu /
-    /// Vulkan / DirectX), matching ARCore's `Camera.getProjectionMatrix(near, far)`.
-    #[must_use]
-    pub fn projection_matrix(&self, near: f32, far: f32) -> [[f32; 4]; 4] {
-        let w = self.intrinsics.width.max(1) as f32;
-        let h = self.intrinsics.height.max(1) as f32;
-        let n = near.max(1e-4);
-        let f = far.max(n + 1e-2);
-
-        let sx = -(2.0 * self.intrinsics.fx / w);
-        let sy = 2.0 * self.intrinsics.fy / h;
-        let ox = 1.0 - 2.0 * self.intrinsics.cx / w;
-        let oy = 2.0 * self.intrinsics.cy / h - 1.0;
-        let a = f / (n - f);
-        let b = (f * n) / (n - f);
-
-        [
-            [sx, 0.0, 0.0, 0.0],
-            [0.0, sy, 0.0, 0.0],
-            [ox, oy, a, -1.0],
-            [0.0, 0.0, b, 0.0],
-        ]
-    }
 }
 
 /// Immutable per-frame AR state returned by [`ArSession::update`], mirroring ARCore's `Frame`.
@@ -535,6 +403,18 @@ impl Default for ArSession {
     }
 }
 
+/// Per-frame results gathered by [`ArSession::update`] before the public [`ArFrame`] is built.
+#[derive(Default)]
+struct FrameInputs {
+    timestamp_ns: u64,
+    light_estimate: LightEstimate,
+    detected_quads: Vec<DetectedQuad>,
+    icp_result: Option<RefinedPose>,
+    vio_update: Option<VioUpdate>,
+    selected_quad: Option<DetectedQuad>,
+    marker_ambiguous: bool,
+}
+
 impl ArSession {
     /// Creates a new paused [`ArSession`] with the given [`SessionConfig`].
     #[must_use]
@@ -760,28 +640,18 @@ impl ArSession {
     ) -> ArFrame {
         if !intrinsics.is_valid() {
             self.failure_reason = TrackingFailureReason::BadState;
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
-                LightEstimate::default(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
         self.last_intrinsics = *intrinsics;
 
         if !self.running {
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
-                LightEstimate::default(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 1. Lighting estimation & darkness check (strided mean luma).
@@ -798,15 +668,11 @@ impl ArSession {
                 self.failure_reason = TrackingFailureReason::MarkerTimeout;
                 self.selected_marker_center_px = None;
             }
-            return self.make_frame(
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
                 light_estimate,
-                Vec::new(),
-                None,
-                None,
-                None,
-                false,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 2. Optional fiducial quad auto-detection for instant cold-start lock.
@@ -837,15 +703,20 @@ impl ArSession {
             if !marker_ambiguous {
                 self.failure_reason = TrackingFailureReason::BadState;
             }
-            return self.make_frame(
+            // No selected quad here: selecting one locks the session above. This holds because
+            // `lock_pose` only refuses non-finite poses, and a detected quad's pose is finite (a
+            // non-finite pose gives a NaN reprojection error, which fails the RMSE filter).
+            debug_assert!(
+                selected_quad.is_none(),
+                "a selected quad always locks the session"
+            );
+            return self.make_frame(FrameInputs {
                 timestamp_ns,
                 light_estimate,
                 detected_quads,
-                None,
-                None,
-                selected_quad,
                 marker_ambiguous,
-            );
+                ..FrameInputs::default()
+            });
         }
 
         // 3. 6DoF KLT + IMU VIO frame update.
@@ -925,7 +796,7 @@ impl ArSession {
             self.failure_reason = TrackingFailureReason::AmbiguousMarkers;
         }
 
-        self.make_frame(
+        self.make_frame(FrameInputs {
             timestamp_ns,
             light_estimate,
             detected_quads,
@@ -933,20 +804,19 @@ impl ArSession {
             vio_update,
             selected_quad,
             marker_ambiguous,
-        )
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn make_frame(
-        &mut self,
-        timestamp_ns: u64,
-        light_estimate: LightEstimate,
-        detected_quads: Vec<DetectedQuad>,
-        icp_result: Option<RefinedPose>,
-        vio_update: Option<VioUpdate>,
-        selected_quad: Option<DetectedQuad>,
-        marker_ambiguous: bool,
-    ) -> ArFrame {
+    fn make_frame(&mut self, inputs: FrameInputs) -> ArFrame {
+        let FrameInputs {
+            timestamp_ns,
+            light_estimate,
+            detected_quads,
+            icp_result,
+            vio_update,
+            selected_quad,
+            marker_ambiguous,
+        } = inputs;
         let state =
             if self.running && self.locked && self.failure_reason == TrackingFailureReason::None {
                 TrackingState::Tracking

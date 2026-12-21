@@ -4,7 +4,90 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-21
+
+The version is 0.4.0 because this release adds public API (the project rule for 0.x is that API
+changes raise the minor version). `cargo semver-checks` against the published 0.3.2 finds no
+breaking change: the item-level API is purely additive, and `nalgebra` stays at `0.35`, the
+version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) are unchanged.
+
+### Added
+
+- `PointModel`, deterministic triangle/sub-mesh surface sampling, robust `refine_depth_icp`,
+  and `AlignmentQuality` for CAD-to-depth point-cloud pose registration. A NaN
+  `DepthIcpConfig::max_correspondence_distance` is rejected with `PoseError::NonFiniteInput`;
+  zero, negative, infinite or NaN values of the other distance and tolerance settings, and
+  zero, negative or infinite gates, fall back to the documented defaults.
+- `cad_depth_alignment` example and a Criterion benchmark for synthetic depth-to-CAD alignment.
+- `ContourModel` and `ContourConfig`: interior-edge samples (under a point budget, spread evenly
+  over the whole mesh) from which the outline for a viewpoint is selected, and
+  `refine_edge_icp_with_contour`, which tracks creases and outline together. With an empty
+  contour the result is bit-identical to `refine_edge_icp_with_config`.
+- `ArticulatedModel`, `ArticulatedPart`, `Joint`, `JointKind`, `Mount` with forward kinematics
+  (`part_poses`, `merged`) and accessors (`parts`, `joints`, `root`, `joint_count`).
+- `refine_articulated` and `ArticulatedSolution`: root pose and one angle per joint solved
+  together, with angle clamping and `at_limit` flags.
+- `refine_articulated_with_mounts` and `MountObservation`: observed mount points as weighted
+  reprojection residuals (the weight is unitless; tens are typical).
+- Four `PoseError` variants. `PoseError` is `#[non_exhaustive]`, so a new variant is not a
+  breaking change for callers that already match with a wildcard arm.
+  - `EmptyPointModel`: `refine_depth_icp` got a `PointModel` with no usable points.
+  - `EmptyDepthPoints`: `refine_depth_icp` got an empty depth point cloud.
+  - `TooManyPointComparisons { limit, got }`: the brute-force correspondence pass of
+    `refine_depth_icp` would exceed `DepthIcpConfig::max_correspondence_checks`.
+  - `InvalidJoint { reason }`: an invalid articulated model or mount observation.
+- `icp::OUTLINE_WEIGHT` (`1.0`): the weight of an outline point relative to a crease edge point
+  in `refine_edge_icp_with_contour` and the articulated solver. The value is the current tuning,
+  not a stability promise; a compile-time assertion ties it to the mutation-test configuration.
+- The output types `ArticulatedSolution`, `DepthIcpResult` and `AlignmentQuality`, and the enum
+  `JointKind`, are `#[non_exhaustive]` from their first release: later fields and joint kinds can
+  be added without a breaking change. Outside the crate they cannot be built with a struct
+  literal (their fields stay public and writable), and a `match` on `JointKind` needs a wildcard
+  arm.
+- `docs/ARTICULATED.md` guide and the `articulated_arm` example (run in CI by
+  `tests/articulated_example.rs`).
+
+### Changed
+
+- CI `mutation` job: tests the mutants of the changed lines only, with a timeout derived from the
+  unmutated suite (`--timeout-multiplier 3 --minimum-test-timeout 120`), and fails on missed
+  mutants (timeouts alone pass). Whole-crate and whole-branch results are in
+  `docs/MUTATION_RESULTS.md`.
+- Minimum supported Rust version: **1.89**. The published 0.3.2 declared `rust-version =
+  "1.100.1"`, so the declared minimum is lowered from 1.100.1 to 1.89 (every toolchain that
+  built 0.3.2 still builds 0.4.0). 1.89 is the floor because `nalgebra 0.35` requires it. The
+  CI `msrv` job tests `cargo +1.89 test --all-targets --all-features`.
+- CI `mutation` job: the mutants are split into six round-robin shards that run as separate
+  jobs with two parallel cargo-mutants jobs each, so a large pull request stays well inside
+  GitHub's 6 h job limit. `make mutate` takes `MUTATE_ARGS` (for example the CI's `--in-diff`
+  and `--shard` flags) and `MUTATE_JOBS`.
+- `make examples` runs all seven examples (`articulated_arm` and `markerless_pose` were missing).
+
+### Fixed
+
+- `FitQuality::score` returned NaN for a NaN `min_inlier_fraction`; it now returns `0.0`.
+- The nearest-rotation step shared by the PnP initializers and the Kabsch alignment refuses a
+  non-finite matrix, so non-finite intermediate data makes those initializers fail instead of
+  returning a pose with NaN components.
+- `solve_identified_marker` rejects a marker definition with a non-positive `size_xy` component
+  up front with `PoseError::DegenerateGeometry`, before the planar solve runs on a degenerate
+  quad.
+
+### Behaviour notes
+
+- The articulated angle columns of edge points use central finite differences, so they are noisy
+  for points that only slide along their own edge; root tilt is weakly determined by edges
+  alone; mounts weigh about 4x more at the coarse pyramid level (costs and guards are evaluated
+  at the fine level, so the result is never worse than the start); outlines use stored
+  face-normal winding with no occlusion test. See "Known limits" in `docs/ARTICULATED.md`.
+- A crease that lies on the outline is matched twice by `refine_edge_icp_with_contour` and the
+  articulated solver: once as an `EdgeModel` point and once as a `ContourModel` outline point.
+  Such points count double in the fit and in the statistics of `RefinedPose`: `inliers` is
+  inflated, and `inlier_ratio` and `mean_residual_px` lean toward the duplicated points (both the
+  inlier count and the visible-point count include them, so a matched crease pushes the ratio
+  toward 1). The duplicates are not removed yet. Acceptance thresholds on these statistics
+  should be tuned on this behaviour; removing the duplicates later will change the reported
+  numbers.
 
 ## [0.3.2] - 2026-12-13
 
@@ -145,7 +228,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Deterministic integration tests and runnable synthetic examples.
 - Native Android CameraX/JNI and Linux V4L2 applications using live room camera tracking.
 
-[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/el-j/cad-pose/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/el-j/cad-pose/releases/tag/v0.4.0
 [0.3.2]: https://github.com/el-j/cad-pose/releases/tag/v0.3.2
 [0.3.1]: https://github.com/el-j/cad-pose/releases/tag/v0.3.1
 [0.3.0]: https://github.com/el-j/cad-pose/releases/tag/v0.3.0

@@ -11,7 +11,8 @@ Thank you for helping make CAD pose tracking more reliable, approachable, and us
 
 ## Local setup
 
-Use Rust 1.85 or newer:
+Use the repository-pinned Rust 1.100.1 toolchain (the library itself supports Rust 1.89 and newer,
+so do not use newer language or library features than 1.89 in `src/`):
 
 ```bash
 git clone https://github.com/el-j/cad-pose.git
