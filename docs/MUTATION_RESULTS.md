@@ -765,3 +765,10 @@ become wrong.
 - The documentation round was tested on Rust 1.88 (the MSRV then; it is 1.89 since the
   release-hardening round restored `nalgebra 0.35`) and 1.100.1 (newest stable installed
   and the pinned toolchain). A run on 1.99.1 was started and stopped, not completed.
+
+## Point-to-plane depth ICP (merged for 0.4.0, 2026-12-22)
+
+Mutants in the lines of `src/depth_icp.rs` changed against `main` (`b7ca808`), depth test targets
+only: 111 mutants, 11 missed at first, all in the new plane metric. `tests/depth_icp_plane.rs`
+catches them; the repeat run has 0 missed and 0 timeouts. No exclusion was added; the line numbers
+of the existing `depth_icp.rs` exclusions moved.

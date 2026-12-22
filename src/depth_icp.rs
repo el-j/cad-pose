@@ -4,7 +4,7 @@ use crate::camera::Pose6D;
 use crate::edge_model::TaggedSubmesh;
 use crate::error::PoseError;
 use crate::pnp::nearest_rotation;
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::{Matrix3, Matrix6, SVector, Vector3, Vector6};
 
 const MAX_MODEL_POINTS: usize = 1 << 20;
 const MAX_SVD_ITERS: usize = 500;
@@ -182,6 +182,10 @@ pub struct DepthIcpConfig {
     pub robust_delta: f32,
     /// Maximum ICP iterations. Default: `30`.
     pub max_iterations: usize,
+    /// Use CAD-surface normals for a point-to-plane update. If fewer than `min_inliers`
+    /// correspondences have valid normals, that iteration falls back to point-to-point Kabsch.
+    /// Default: `false`.
+    pub point_to_plane: bool,
     /// Maximum `model_points * depth_points` comparisons allowed per correspondence pass.
     /// Default: `16_000_000`; downsample larger clouds before registration.
     pub max_correspondence_checks: usize,
@@ -201,6 +205,7 @@ impl Default for DepthIcpConfig {
             max_correspondence_distance: 0.05,
             robust_delta: 0.01,
             max_iterations: 30,
+            point_to_plane: false,
             max_correspondence_checks: 16_000_000,
             min_inliers: 8,
             translation_tolerance: 1e-5,
@@ -275,6 +280,8 @@ pub struct DepthIcpResult {
     pub iterations: usize,
     /// Whether the configured convergence tolerance was reached.
     pub converged: bool,
+    /// Whether the accepted final fit used point-to-plane residuals.
+    pub point_to_plane_used: bool,
     /// Final robust objective, no greater than the accepted initial objective.
     pub final_cost: f32,
     /// Initial robust objective evaluated with the first correspondence set.
@@ -367,7 +374,16 @@ pub fn refine_depth_icp(
     );
     let mut pose = initial_pose;
     let initial_matches = find_correspondences(model, depth_points, &pose, max_distance);
-    let initial_cost = correspondence_cost(&initial_matches, robust_delta);
+    let initial_point_to_plane = config.point_to_plane
+        && count_valid_plane_matches(model, &pose, &initial_matches) >= config.min_inliers.max(3);
+    let initial_cost = correspondence_cost(
+        model,
+        &pose,
+        depth_points,
+        &initial_matches,
+        initial_point_to_plane,
+        robust_delta,
+    );
     if initial_matches.len() < config.min_inliers.max(3) {
         return Err(PoseError::InsufficientInliers {
             needed: config.min_inliers.max(3),
@@ -376,6 +392,7 @@ pub fn refine_depth_icp(
     }
     let mut iterations = 0;
     let mut converged = false;
+    let mut point_to_plane_used = initial_point_to_plane;
 
     for iteration in 0..max_iterations {
         iterations = iteration + 1;
@@ -386,22 +403,47 @@ pub fn refine_depth_icp(
                 got: matches.len(),
             });
         }
-        let candidate = fit_rigid(&model.points, depth_points, &matches, robust_delta)
-            .ok_or(PoseError::DegenerateGeometry)?;
+        let point_to_plane = config.point_to_plane
+            && count_valid_plane_matches(model, &pose, &matches) >= config.min_inliers.max(3);
+        let candidate = if point_to_plane {
+            fit_point_to_plane(model, depth_points, &pose, &matches, robust_delta)
+                .ok_or(PoseError::DegenerateGeometry)?
+        } else {
+            fit_rigid(&model.points, depth_points, &matches, robust_delta)
+                .ok_or(PoseError::DegenerateGeometry)?
+        };
+        // Each pose is scored on its own nearest neighbors, so a step that slides along the
+        // surface to better matches is not judged by the matches it left behind.
         let candidate_matches = find_correspondences(model, depth_points, &candidate, max_distance);
-        let candidate_cost = correspondence_cost(&candidate_matches, robust_delta);
-        let current_cost = correspondence_cost(&matches, robust_delta);
+        let candidate_cost = correspondence_cost(
+            model,
+            &candidate,
+            depth_points,
+            &candidate_matches,
+            point_to_plane,
+            robust_delta,
+        );
+        let current_cost = correspondence_cost(
+            model,
+            &pose,
+            depth_points,
+            &matches,
+            point_to_plane,
+            robust_delta,
+        );
         let translation_delta = (candidate.translation - pose.translation).norm();
         let rotation_delta = (candidate.rotation.inverse() * pose.rotation).angle();
         if translation_delta <= translation_tolerance && rotation_delta <= rotation_tolerance {
             pose = candidate;
             converged = true;
+            point_to_plane_used = point_to_plane;
             break;
         }
         if candidate_cost > current_cost * (1.0 + 1e-5) {
             break;
         }
         pose = candidate;
+        point_to_plane_used = point_to_plane;
     }
 
     let final_matches = find_correspondences(model, depth_points, &pose, max_distance);
@@ -411,20 +453,35 @@ pub fn refine_depth_icp(
             got: final_matches.len(),
         });
     }
-    let final_cost = correspondence_cost(&final_matches, robust_delta);
+    let final_cost = correspondence_cost(
+        model,
+        &pose,
+        depth_points,
+        &final_matches,
+        initial_point_to_plane,
+        robust_delta,
+    );
     if final_cost > initial_cost {
         pose = initial_pose;
         converged = false;
+        point_to_plane_used = initial_point_to_plane;
     }
     let accepted_matches = find_correspondences(model, depth_points, &pose, max_distance);
-    let final_cost = correspondence_cost(&accepted_matches, robust_delta);
+    let final_cost = correspondence_cost(
+        model,
+        &pose,
+        depth_points,
+        &accepted_matches,
+        initial_point_to_plane,
+        robust_delta,
+    );
     let quality = measure_quality(model, depth_points, &accepted_matches)?;
-
     Ok(DepthIcpResult {
         pose,
         quality,
         iterations,
         converged,
+        point_to_plane_used,
         final_cost,
         initial_cost,
     })
@@ -534,15 +591,139 @@ fn fit_rigid(
     ))
 }
 
-fn correspondence_cost(matches: &[Correspondence], robust_delta: f32) -> f32 {
-    matches.iter().fold(0.0, |cost, correspondence| {
-        let distance = correspondence.distance;
-        if distance <= robust_delta {
-            cost + 0.5 * distance * distance
+fn fit_point_to_plane(
+    model: &PointModel,
+    depth_points: &[[f32; 3]],
+    pose: &Pose6D,
+    matches: &[Correspondence],
+    robust_delta: f32,
+) -> Option<Pose6D> {
+    let mut h = Matrix6::<f32>::zeros();
+    let mut g = Vector6::<f32>::zeros();
+    for correspondence in matches {
+        let Some((normal, residual)) = plane_residual(model, pose, depth_points, correspondence)
+        else {
+            continue;
+        };
+        let point = pose.transform_point(model.points[correspondence.model_index].position);
+        let angular = Vector3::from(point).cross(&normal);
+        let jacobian = SVector::<f32, 6>::new(
+            angular.x, angular.y, angular.z, normal.x, normal.y, normal.z,
+        );
+        let weight = robust_weight(residual.abs(), robust_delta);
+        h += jacobian * jacobian.transpose() * weight;
+        g += jacobian * (residual * weight);
+    }
+    let diagonal_scale = SVector::<f32, 6>::from_iterator((0..6).map(|index| {
+        let diagonal = h[(index, index)];
+        if diagonal.is_finite() && diagonal > 0.0 {
+            diagonal.sqrt()
         } else {
-            cost + robust_delta * (distance - 0.5 * robust_delta)
+            1.0
         }
+    }));
+    let mut normalized_h = h;
+    for row in 0..6 {
+        for column in 0..6 {
+            normalized_h[(row, column)] /= diagonal_scale[row] * diagonal_scale[column];
+        }
+    }
+    let mut normalized_g = g;
+    for index in 0..6 {
+        normalized_g[index] /= diagonal_scale[index];
+    }
+    let mut damped = normalized_h;
+    let damping = 1e-6_f32;
+    for diagonal in 0..6 {
+        damped[(diagonal, diagonal)] += damping;
+    }
+    let scaled_step = -damped.cholesky()?.solve(&normalized_g);
+    let step = SVector::<f32, 6>::from_iterator(
+        (0..6).map(|index| scaled_step[index] / diagonal_scale[index]),
+    );
+    step.iter()
+        .all(|value| value.is_finite())
+        .then(|| pose.apply_left_twist(&step))
+}
+
+fn plane_residual(
+    model: &PointModel,
+    pose: &Pose6D,
+    depth_points: &[[f32; 3]],
+    correspondence: &Correspondence,
+) -> Option<(Vector3<f32>, f32)> {
+    let normal = transformed_normal(model, pose, correspondence.model_index)?;
+    let source =
+        Vector3::from(pose.transform_point(model.points[correspondence.model_index].position));
+    let target = Vector3::from(depth_points[correspondence.target_index]);
+    let residual = normal.dot(&(source - target));
+    residual.is_finite().then_some((normal, residual))
+}
+
+fn count_valid_plane_matches(
+    model: &PointModel,
+    pose: &Pose6D,
+    matches: &[Correspondence],
+) -> usize {
+    matches
+        .iter()
+        .filter(|correspondence| {
+            transformed_normal(model, pose, correspondence.model_index).is_some()
+        })
+        .count()
+}
+
+fn transformed_normal(
+    model: &PointModel,
+    pose: &Pose6D,
+    model_index: usize,
+) -> Option<Vector3<f32>> {
+    let normal = Vector3::from(model.points[model_index].normal);
+    if !normal.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let transformed = Vector3::from(pose.transform_vector([normal.x, normal.y, normal.z]));
+    let length = transformed.norm();
+    if !length.is_finite() || length < 0.5 {
+        return None;
+    }
+    Some(transformed / length)
+}
+
+fn correspondence_cost(
+    model: &PointModel,
+    pose: &Pose6D,
+    depth_points: &[[f32; 3]],
+    matches: &[Correspondence],
+    point_to_plane: bool,
+    robust_delta: f32,
+) -> f32 {
+    matches.iter().fold(0.0, |cost, correspondence| {
+        let distance = if point_to_plane {
+            plane_residual(model, pose, depth_points, correspondence)
+                .map(|(_, residual)| residual.abs())
+                .unwrap_or_else(|| {
+                    let source = Vector3::from(
+                        pose.transform_point(model.points[correspondence.model_index].position),
+                    );
+                    (source - Vector3::from(depth_points[correspondence.target_index])).norm()
+                })
+        } else {
+            let source = Vector3::from(
+                pose.transform_point(model.points[correspondence.model_index].position),
+            );
+            (source - Vector3::from(depth_points[correspondence.target_index])).norm()
+        };
+        robust_cost(distance, robust_delta) + cost
     })
+}
+
+fn robust_cost(distance: f32, robust_delta: f32) -> f32 {
+    if distance <= robust_delta {
+        0.5 * distance * distance
+    } else {
+        robust_delta * (distance - 0.5 * robust_delta)
+    }
 }
 
 fn measure_quality(
