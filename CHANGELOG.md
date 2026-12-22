@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] - 2026-12-21
+## [0.4.0] - 2026-12-22
 
 The version is 0.4.0 because this release adds public API (the project rule for 0.x is that API
 changes raise the minor version). `cargo semver-checks` against the published 0.3.2 finds no
@@ -14,10 +14,12 @@ version 0.3.2 depended on, so the `nalgebra` types in the public API (`Pose6D`) 
 ### Added
 
 - `PointModel`, deterministic triangle/sub-mesh surface sampling, robust `refine_depth_icp`,
-  and `AlignmentQuality` for CAD-to-depth point-cloud pose registration. A NaN
-  `DepthIcpConfig::max_correspondence_distance` is rejected with `PoseError::NonFiniteInput`;
-  zero, negative, infinite or NaN values of the other distance and tolerance settings, and
-  zero, negative or infinite gates, fall back to the documented defaults.
+  optional point-to-plane refinement on CAD normals (`DepthIcpConfig::point_to_plane`, off by
+  default) with point-to-point fallback, and `AlignmentQuality` for CAD-to-depth point-cloud
+  pose registration. `DepthIcpResult::point_to_plane_used` reports the metric of the final fit.
+  A NaN `DepthIcpConfig::max_correspondence_distance` is rejected with
+  `PoseError::NonFiniteInput`; zero, negative, infinite or NaN values of the other distance and
+  tolerance settings, and zero, negative or infinite gates, fall back to the documented defaults.
 - `cad_depth_alignment` example and a Criterion benchmark for synthetic depth-to-CAD alignment.
 - `ContourModel` and `ContourConfig`: interior-edge samples (under a point budget, spread evenly
   over the whole mesh) from which the outline for a viewpoint is selected, and

@@ -105,13 +105,18 @@ let result = refine_depth_icp(
     &model,
     &depth_points,
     coarse_initial_pose,
-    &DepthIcpConfig::default(),
+    &DepthIcpConfig {
+        point_to_plane: true,
+        ..DepthIcpConfig::default()
+    },
 )?;
 println!("{:?} {:.3}", result.pose, result.quality.score(0.01));
 ```
 
 The result contains inlier support, target coverage, RMS/maximum residual, geometric
-observability, objective cost, convergence, and the refined `Pose6D`. Use matching units between
+observability, objective cost, convergence, the active metric, and the refined `Pose6D`.
+Point-to-plane uses normals sampled from the CAD mesh. Models created from bare point positions
+automatically fall back to the point-to-point Kabsch solver when too few valid normals exist. Use matching units between
 the CAD model and depth points; meters are recommended. Point-to-point ICP is a local optimizer,
 so provide a coarse pose from PnP, object detection, plane/contact constraints, or several
 application-chosen initial seeds. Nearest-neighbor matching is currently brute force; the default
